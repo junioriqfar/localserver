@@ -1,4 +1,5 @@
 use std::fmt;
+use std::fs;
 use std::io;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -105,10 +106,26 @@ impl CommandRunner for SystemCommandRunner {
         if let Some(working_dir) = &spec.working_dir {
             command.current_dir(working_dir);
         }
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+
+        match &spec.log_path {
+            Some(log_path) => {
+                if let Some(parent) = log_path.parent() {
+                    fs::create_dir_all(parent).map_err(ProcessError::Io)?;
+                }
+                let stdout = fs::File::create(log_path).map_err(ProcessError::Io)?;
+                let stderr = stdout.try_clone().map_err(ProcessError::Io)?;
+                command
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::from(stdout))
+                    .stderr(Stdio::from(stderr));
+            }
+            None => {
+                command
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+            }
+        }
 
         let child = command.group_spawn().map_err(ProcessError::Io)?;
         Ok(Box::new(SystemChild { child }))
@@ -121,6 +138,7 @@ impl CommandRunner for SystemCommandRunner {
     ) -> Result<ProcessExit, ProcessError> {
         let mut process = Command::new(&command.executable);
         process.args(&command.args);
+        process.envs(command.env.iter().map(|(key, value)| (key, value)));
         if let Some(working_dir) = working_dir {
             process.current_dir(working_dir);
         }
@@ -498,6 +516,7 @@ mod tests {
             executable: "fake-service".to_string(),
             args: Vec::new(),
             working_dir: None,
+            log_path: None,
             graceful_stop: Some(CommandSpec::new("stop")),
             health_check: None,
         }
@@ -584,6 +603,44 @@ mod tests {
         let exit = supervisor.health_check().unwrap().unwrap();
         assert!(exit.success);
         assert_eq!(runner.commands.load(Ordering::SeqCst), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn spawn_service_redirects_stdout_and_stderr_to_log_file() {
+        let root = tempfile::tempdir().unwrap();
+        let log_path = root.path().join("logs").join("service.log");
+        let mut spec = ServiceProcessSpec::new("cmd");
+        spec.args = vec!["/C".to_string(), "echo hello & echo oops 1>&2".to_string()];
+        spec.log_path = Some(log_path.clone());
+
+        let supervisor = ProcessSupervisor::new(spec)
+            .with_stop_timeout(Duration::from_millis(200))
+            .with_poll_interval(Duration::from_millis(10));
+
+        supervisor.start().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while supervisor.state().status != ProcessStatus::Stopped {
+            assert!(Instant::now() < deadline, "process did not exit in time");
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        let contents = fs::read_to_string(&log_path).unwrap();
+        assert!(contents.contains("hello"));
+        assert!(contents.contains("oops"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn run_command_applies_environment_variables() {
+        let runner = SystemCommandRunner;
+        let mut command = CommandSpec::new("cmd");
+        command.args = vec!["/C".to_string(), "exit %LOCALSERVER_TEST_EXIT%".to_string()];
+        command.env = vec![("LOCALSERVER_TEST_EXIT".to_string(), "7".to_string())];
+
+        let exit = runner.run_command(&command, None).unwrap();
+        assert!(!exit.success);
+        assert_eq!(exit.code, Some(7));
     }
 
     #[cfg(windows)]

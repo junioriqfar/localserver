@@ -35,7 +35,11 @@ pub fn run() {
             commands::get_stack_catalog,
             commands::install_stack_component,
             commands::get_database_status,
-            commands::initialize_database
+            commands::initialize_database,
+            commands::start_database,
+            commands::stop_database,
+            commands::update_database_port,
+            commands::get_database_log
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

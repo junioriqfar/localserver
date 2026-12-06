@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   CircleAlert,
   Database,
@@ -9,13 +9,18 @@ import {
   KeyRound,
   Loader2,
   Network,
+  Pencil,
+  Play,
   RefreshCw,
+  ScrollText,
   ShieldCheck,
+  Square,
   Tag,
   type LucideIcon,
 } from "lucide-react";
 
 import { PageHeader } from "@/components/page-header";
+import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -27,17 +32,40 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { getDatabaseStatus, initializeDatabase } from "@/lib/api";
+import {
+  getDatabaseLog,
+  getDatabaseStatus,
+  initializeDatabase,
+  startDatabase,
+  stopDatabase,
+  updateDatabasePort,
+} from "@/lib/api";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
-import type { AppSnapshot, DatabaseKind, DatabaseStatus } from "@/lib/types";
+import type {
+  AppSnapshot,
+  DatabaseKind,
+  DatabaseStatus,
+  DatabaseStatusEntry,
+  ServiceStatus,
+} from "@/lib/types";
 
 const engines: {
   id: DatabaseKind;
@@ -72,6 +100,20 @@ export function DatabasesPage({ snapshot }: { snapshot: AppSnapshot }) {
   const [initializing, setInitializing] = useState<DatabaseKind | null>(null);
   const [initializeError, setInitializeError] =
     useState<DatabaseKind | null>(null);
+  const [servicePending, setServicePending] = useState<{
+    kind: DatabaseKind;
+    action: "start" | "stop";
+  } | null>(null);
+  const [serviceError, setServiceError] = useState<DatabaseKind | null>(null);
+  const [portTarget, setPortTarget] = useState<DatabaseKind | null>(null);
+  const [portInput, setPortInput] = useState("");
+  const [portError, setPortError] = useState<string | null>(null);
+  const [portSaving, setPortSaving] = useState(false);
+  const [logTarget, setLogTarget] = useState<DatabaseKind | null>(null);
+  const [logText, setLogText] = useState<string | null>(null);
+  const [logLoading, setLogLoading] = useState(false);
+  const [logFailed, setLogFailed] = useState(false);
+  const logRequest = useRef(0);
   const [visiblePasswords, setVisiblePasswords] = useState<
     Record<DatabaseKind, boolean>
   >({ mysql: false, postgres: false });
@@ -93,6 +135,10 @@ export function DatabasesPage({ snapshot }: { snapshot: AppSnapshot }) {
     void loadStatus();
   }, [loadStatus]);
 
+  function findEntry(kind: DatabaseKind): DatabaseStatusEntry | undefined {
+    return status?.databases.find((item) => item.kind === kind);
+  }
+
   async function handleInitialize(kind: DatabaseKind, version: string) {
     setInitializing(kind);
     setInitializeError(null);
@@ -106,9 +152,124 @@ export function DatabasesPage({ snapshot }: { snapshot: AppSnapshot }) {
     }
   }
 
+  async function handleServiceAction(
+    kind: DatabaseKind,
+    action: "start" | "stop",
+  ) {
+    setServicePending({ kind, action });
+    setServiceError(null);
+    try {
+      const next =
+        action === "start"
+          ? await startDatabase(kind)
+          : await stopDatabase(kind);
+      setStatus(next);
+    } catch {
+      setServiceError(kind);
+    } finally {
+      setServicePending(null);
+    }
+  }
+
+  function openPortDialog(kind: DatabaseKind) {
+    const entry = findEntry(kind);
+    if (!entry || entry.status === "running") {
+      return;
+    }
+    setPortTarget(kind);
+    setPortInput(String(entry.port));
+    setPortError(null);
+  }
+
+  function portErrorMessage(error: unknown): string {
+    const message = error instanceof Error ? error.message : "";
+    if (/conflict|in use|occupied|already/i.test(message)) {
+      return t("databases.portConflict");
+    }
+    if (/invalid|range/i.test(message)) {
+      return t("databases.portInvalid");
+    }
+    return t("databases.portUpdateError");
+  }
+
+  async function handlePortSave() {
+    if (!portTarget || portSaving) {
+      return;
+    }
+    const trimmed = portInput.trim();
+    const parsed = Number(trimmed);
+    if (
+      !/^\d+$/.test(trimmed) ||
+      !Number.isInteger(parsed) ||
+      parsed < 1 ||
+      parsed > 65535
+    ) {
+      setPortError(t("databases.portInvalid"));
+      return;
+    }
+    setPortSaving(true);
+    setPortError(null);
+    try {
+      const next = await updateDatabasePort(portTarget, parsed);
+      setStatus(next);
+      setPortTarget(null);
+      setPortInput("");
+    } catch (error) {
+      setPortError(portErrorMessage(error));
+    } finally {
+      setPortSaving(false);
+    }
+  }
+
+  const loadLog = useCallback(async (kind: DatabaseKind) => {
+    const request = logRequest.current + 1;
+    logRequest.current = request;
+    setLogLoading(true);
+    setLogFailed(false);
+    try {
+      const text = await getDatabaseLog(kind);
+      if (logRequest.current === request) {
+        setLogText(text);
+      }
+    } catch {
+      if (logRequest.current === request) {
+        setLogFailed(true);
+        setLogText(null);
+      }
+    } finally {
+      if (logRequest.current === request) {
+        setLogLoading(false);
+      }
+    }
+  }, []);
+
+  function openLogDialog(kind: DatabaseKind) {
+    setLogTarget(kind);
+    setLogText(null);
+    setLogFailed(false);
+    void loadLog(kind);
+  }
+
+  function handleLogOpenChange(open: boolean) {
+    if (!open) {
+      logRequest.current += 1;
+      setLogTarget(null);
+      setLogText(null);
+      setLogFailed(false);
+      setLogLoading(false);
+    }
+  }
+
   function togglePassword(kind: DatabaseKind) {
     setVisiblePasswords((current) => ({ ...current, [kind]: !current[kind] }));
   }
+
+  const portEngine = engines.find((engine) => engine.id === portTarget);
+  const logEngine = engines.find((engine) => engine.id === logTarget);
+  const portEngineName = portEngine ? t(portEngine.title) : "";
+  const logEngineName = logEngine ? t(logEngine.title) : "";
+  const actionsBusy =
+    initializing !== null || servicePending !== null || portSaving;
 
   return (
     <>
@@ -116,6 +277,18 @@ export function DatabasesPage({ snapshot }: { snapshot: AppSnapshot }) {
         icon={Database}
         title={t("databases.title")}
         description={t("databases.subtitle")}
+        action={
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={loading || actionsBusy}
+            aria-label={t("databases.refresh")}
+            onClick={() => void loadStatus()}
+          >
+            <RefreshCw className={loading ? "animate-spin" : undefined} />
+            {t("databases.refresh")}
+          </Button>
+        }
       />
 
       {loading && !status ? (
@@ -152,18 +325,37 @@ export function DatabasesPage({ snapshot }: { snapshot: AppSnapshot }) {
             const service = snapshot.services.find(
               (item) => item.id === engine.id,
             );
-            const entry = status?.databases.find(
-              (item) => item.kind === engine.id,
-            );
+            const entry = findEntry(engine.id);
             const installed = entry?.installed ?? false;
             const initialized = entry?.initialized ?? false;
             const credential = entry?.credential ?? null;
             const version = entry?.version ?? service?.version ?? null;
-            const port = credential?.port ?? service?.port ?? null;
+            const port = entry?.port ?? credential?.port ?? service?.port ?? null;
             const dataDir = `${snapshot.dataDir}/${engine.id}`;
-            const pending = initializing === engine.id;
+            const serviceStatus: ServiceStatus = entry?.status ?? "stopped";
+            const isRunning = serviceStatus === "running";
+            const isStarting = serviceStatus === "starting";
+            const pid = entry?.pid ?? null;
+            const initializePending = initializing === engine.id;
+            const serviceBusy = servicePending?.kind === engine.id;
+            const cardPending = initializePending || serviceBusy;
             const failed = initializeError === engine.id;
             const passwordVisible = visiblePasswords[engine.id];
+            const displayStatus: ServiceStatus =
+              serviceBusy && servicePending?.action === "start"
+                ? "starting"
+                : serviceStatus;
+            const ServiceIcon =
+              serviceBusy || isStarting ? Loader2 : isRunning ? Square : Play;
+            const serviceLabel = serviceBusy
+              ? servicePending?.action === "stop"
+                ? t("databases.stopping")
+                : t("databases.starting")
+              : isStarting
+                ? t("databases.starting")
+                : isRunning
+                  ? t("common.stop")
+                  : t("common.start");
 
             const badgeVariant: "secondary" | "success" | "warning" =
               !installed
@@ -199,10 +391,26 @@ export function DatabasesPage({ snapshot }: { snapshot: AppSnapshot }) {
                     </div>
                   </div>
                   <CardAction>
-                    <Badge variant={badgeVariant}>
-                      <BadgeIcon />
-                      {t(badgeLabel)}
-                    </Badge>
+                    <div className="flex flex-col items-end gap-1.5">
+                      <Badge variant={badgeVariant}>
+                        <BadgeIcon />
+                        {t(badgeLabel)}
+                      </Badge>
+                      {installed ? (
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          <StatusBadge status={displayStatus} />
+                          {displayStatus === "running" && pid !== null ? (
+                            <Badge
+                              variant="outline"
+                              className="font-mono"
+                              title={t("databases.serviceStatus")}
+                            >
+                              {t("databases.pid", { pid })}
+                            </Badge>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
                   </CardAction>
                 </CardHeader>
                 <CardContent>
@@ -220,6 +428,36 @@ export function DatabasesPage({ snapshot }: { snapshot: AppSnapshot }) {
                       icon={Network}
                       label={t("common.port")}
                       value={port ? String(port) : "-"}
+                      action={
+                        installed && initialized ? (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  className="text-muted-foreground"
+                                  disabled={
+                                    isRunning ||
+                                    cardPending ||
+                                    serviceStatus === "starting"
+                                  }
+                                  aria-label={`${t("databases.changePort")} ${t(engine.title)}`}
+                                  onClick={() => openPortDialog(engine.id)}
+                                >
+                                  <Pencil />
+                                </Button>
+                              </span>
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              {isRunning
+                                ? t("databases.portLockedRunning")
+                                : t("databases.changePort")}
+                            </TooltipContent>
+                          </Tooltip>
+                        ) : null
+                      }
                     />
                     <Separator className="my-2" />
                     <div className="flex items-start justify-between gap-4">
@@ -311,12 +549,13 @@ export function DatabasesPage({ snapshot }: { snapshot: AppSnapshot }) {
                           </div>
                         </div>
                       </div>
+
                       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-muted-foreground">
                         <span className="inline-flex items-center gap-1.5">
                           <Network className="size-3" />
                           {t("common.port")}
                           <span className="font-mono font-medium text-foreground">
-                            {credential.port}
+                            {entry?.port ?? credential.port}
                           </span>
                         </span>
                         <span className="inline-flex min-w-0 items-center gap-1.5">
@@ -336,9 +575,9 @@ export function DatabasesPage({ snapshot }: { snapshot: AppSnapshot }) {
                     <>
                       <Button
                         className="mt-3 w-full"
-                        disabled={pending}
+                        disabled={initializePending}
                         aria-label={`${
-                          pending
+                          initializePending
                             ? t("databases.initializing")
                             : t("databases.initialize")
                         } ${t(engine.title)}`}
@@ -346,12 +585,12 @@ export function DatabasesPage({ snapshot }: { snapshot: AppSnapshot }) {
                           void handleInitialize(engine.id, version ?? "")
                         }
                       >
-                        {pending ? (
+                        {initializePending ? (
                           <Loader2 className="animate-spin" />
                         ) : (
                           <Database />
                         )}
-                        {pending
+                        {initializePending
                           ? t("databases.initializing")
                           : t("databases.initialize")}
                       </Button>
@@ -369,22 +608,100 @@ export function DatabasesPage({ snapshot }: { snapshot: AppSnapshot }) {
                       ) : null}
                     </>
                   )}
+
+                  {initialized ? (
+                    <>
+                      <Button
+                        size="sm"
+                        variant={isRunning ? "outline" : "default"}
+                        className={
+                          isRunning
+                            ? "mt-3 w-full border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                            : "mt-3 w-full"
+                        }
+                        disabled={
+                          cardPending ||
+                          isStarting ||
+                          displayStatus === "starting"
+                        }
+                        aria-label={`${
+                          serviceBusy
+                            ? serviceLabel
+                            : isRunning
+                              ? t("databases.stopService")
+                              : t("databases.startService")
+                        } ${t(engine.title)}`}
+                        onClick={() =>
+                          void handleServiceAction(
+                            engine.id,
+                            isRunning ? "stop" : "start",
+                          )
+                        }
+                      >
+                        <ServiceIcon
+                          className={
+                            serviceBusy || isStarting
+                              ? "animate-spin"
+                              : undefined
+                          }
+                        />
+                        {serviceLabel}
+                      </Button>
+                      {serviceError === engine.id ? (
+                        <p
+                          role="alert"
+                          className="mt-2 flex items-start gap-1.5 text-xs text-destructive"
+                        >
+                          <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
+                          {t("databases.serviceError")}
+                        </p>
+                      ) : null}
+                    </>
+                  ) : null}
                 </CardContent>
+
                 <CardFooter className="flex-wrap justify-between gap-3 border-t border-border/70 pt-4">
                   <Badge variant="outline" className="font-mono">
                     127.0.0.1:{port ?? "-"}
                   </Badge>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <span tabIndex={0}>
-                        <Button size="sm" variant="outline" disabled>
-                          <ExternalLink />
-                          {t("databases.openAdminer")}
-                        </Button>
-                      </span>
-                    </TooltipTrigger>
-                    <TooltipContent>{t("databases.adminerSoon")}</TooltipContent>
-                  </Tooltip>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <span tabIndex={installed ? undefined : 0}>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={!installed}
+                            aria-label={`${t("databases.viewLog")} ${t(engine.title)}`}
+                            onClick={() => openLogDialog(engine.id)}
+                          >
+                            <ScrollText />
+                            {t("databases.viewLog")}
+                          </Button>
+                        </span>
+                      </TooltipTrigger>
+                      <TooltipContent>
+                        {installed
+                          ? t("databases.viewLog")
+                          : t("databases.notInstalledNote", {
+                              name: t(engine.title),
+                            })}
+                      </TooltipContent>
+                    </Tooltip>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <span tabIndex={0}>
+                          <Button size="sm" variant="outline" disabled>
+                            <ExternalLink />
+                            {t("databases.openAdminer")}
+                          </Button>
+                        </span>
+                      </TooltipTrigger>
+                      <TooltipContent>
+                        {t("databases.adminerSoon")}
+                      </TooltipContent>
+                    </Tooltip>
+                  </div>
                 </CardFooter>
               </Card>
             );
@@ -395,6 +712,138 @@ export function DatabasesPage({ snapshot }: { snapshot: AppSnapshot }) {
       <p className="mt-4 text-xs text-muted-foreground">
         {t("databases.adminerSoon")}
       </p>
+
+      <Dialog
+        open={portTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !portSaving) {
+            setPortTarget(null);
+            setPortError(null);
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>
+              {t("databases.portDialogTitle", { name: portEngineName })}
+            </DialogTitle>
+            <DialogDescription>
+              {t("databases.portDialogDescription")}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-1.5">
+            <Label htmlFor="database-port">{t("databases.portLabel")}</Label>
+            <Input
+              id="database-port"
+              type="number"
+              min={1}
+              max={65535}
+              inputMode="numeric"
+              value={portInput}
+              disabled={portSaving}
+              aria-invalid={portError ? true : undefined}
+              className="font-mono"
+              onChange={(event) => {
+                setPortInput(event.target.value);
+                if (portError) {
+                  setPortError(null);
+                }
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void handlePortSave();
+                }
+              }}
+            />
+            {portError ? (
+              <p
+                role="alert"
+                className="flex items-start gap-1.5 text-xs text-destructive"
+              >
+                <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
+                {portError}
+              </p>
+            ) : null}
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={portSaving}
+              onClick={() => {
+                setPortTarget(null);
+                setPortError(null);
+              }}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button disabled={portSaving} onClick={() => void handlePortSave()}>
+              {portSaving ? (
+                <Loader2 className="animate-spin" />
+              ) : (
+                <Pencil />
+              )}
+              {portSaving ? t("databases.saving") : t("databases.save")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={logTarget !== null} onOpenChange={handleLogOpenChange}>
+        <DialogContent className="sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>
+              {t("databases.logTitle", { name: logEngineName })}
+            </DialogTitle>
+            <DialogDescription>
+              {t("databases.logDescription", { name: logEngineName })}
+            </DialogDescription>
+          </DialogHeader>
+          <ScrollArea className="h-72 w-full rounded-lg border border-border/70 bg-muted/40">
+            <div className="min-h-full p-3.5">
+              {logLoading ? (
+                <span className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <Loader2 className="size-3.5 animate-spin" />
+                  {t("databases.logLoading")}
+                </span>
+              ) : logFailed ? (
+                <span
+                  role="alert"
+                  className="flex items-start gap-1.5 text-xs text-destructive"
+                >
+                  <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
+                  {t("databases.logError")}
+                </span>
+              ) : logText && logText.trim().length > 0 ? (
+                <pre className="font-mono text-[11px] leading-relaxed break-all whitespace-pre-wrap">
+                  {logText}
+                </pre>
+              ) : (
+                <span className="text-xs text-muted-foreground">
+                  {t("databases.logEmpty")}
+                </span>
+              )}
+            </div>
+          </ScrollArea>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={logLoading || logTarget === null}
+              onClick={() => {
+                if (logTarget) {
+                  void loadLog(logTarget);
+                }
+              }}
+            >
+              <RefreshCw className={logLoading ? "animate-spin" : undefined} />
+              {t("databases.logRefresh")}
+            </Button>
+            <DialogClose asChild>
+              <Button>{t("common.close")}</Button>
+            </DialogClose>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }
@@ -403,10 +852,12 @@ function InfoRow({
   icon: Icon,
   label,
   value,
+  action,
 }: {
   icon: LucideIcon;
   label: string;
   value: string;
+  action?: ReactNode;
 }) {
   return (
     <div className="flex items-center justify-between gap-3 py-0.5">
@@ -414,7 +865,10 @@ function InfoRow({
         <Icon className="size-3.5 text-muted-foreground/70" />
         {label}
       </span>
-      <span className="font-mono text-xs font-medium">{value}</span>
+      <span className="flex items-center gap-1.5">
+        <span className="font-mono text-xs font-medium">{value}</span>
+        {action}
+      </span>
     </div>
   );
 }

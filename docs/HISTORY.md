@@ -6,6 +6,74 @@ berubah.
 
 ---
 
+## 2026-12-06 — v0.0.7: service supervision MySQL/PostgreSQL + port dinamis
+
+### Scope
+
+- MySQL dan PostgreSQL dapat di-start/stop dari halaman Databases.
+- Health check, PID, log tail, dan port yang dapat diubah dari UI dengan
+  deteksi bentrok.
+- Port default tetap 3306/5432; konfigurasi tersimpan di `data/config.json`.
+
+### Backend
+
+- `AppConfig` ditambah `mysqlPort`/`postgresPort` (default 3306/5432) dengan
+  dukungan config lama tanpa field tersebut.
+- Process layer: `CommandSpec.env` dan `ServiceProcessSpec.log_path`;
+  `SystemCommandRunner` menerapkan env dan mengalihkan stdout/stderr ke file
+  log. Test env + log redirection ditambahkan.
+- Core `database`:
+  - `service_spec` untuk MySQL (`mysqld` + `mysqladmin`) dan PostgreSQL
+    (`postgres` + `pg_ctl` + `pg_isready`).
+  - `initialize_database` menerima port; `mysql.ini` memakai `mysqlx=OFF`
+    agar X Plugin tidak bentrok.
+  - `port_available`, `rewrite_mysql_config`, `tail_log`, dan update port
+    kredensial.
+- AppState menyimpan supervisor per database, men-start dengan health polling
+  (max 30 detik), stop graceful (30 detik), status/PID, dan log tail dengan
+  redaksi password pada pesan error.
+- Command baru: `start_database`, `stop_database`, `update_database_port`,
+  `get_database_log`; `get_database_status` kini menyertakan port, status,
+  dan PID. Start/stop berjalan async via `spawn_blocking` + guard.
+- Test ignored diperluas: install + init + start/health/log/stop MySQL dan
+  PostgreSQL pada port bebas (tanpa bentrok Laragon). Lulus dalam 1.071 detik.
+
+### Frontend
+
+- Halaman Databases: badge service, PID, start/stop, refresh, dialog ubah port
+  dengan validasi/bentrok, dialog log (ScrollArea + pre), dan alur init/
+  kredensial yang sudah ada.
+- Mock mode mendukung lifecycle start/stop, ubah port, dan log.
+- Test baru: lifecycle PostgreSQL (init, start, log, stop, ubah port).
+  Total test frontend: 18.
+
+### Verifikasi (v0.0.7)
+
+| Perintah | Hasil |
+| --- | --- |
+| `npm run check` | Lulus; typecheck + 18/18 test + build |
+| `npm run build` | Lulus; 497,13 kB JS (gzip 148,70 kB), 69,31 kB CSS (gzip 11,84 kB) |
+| `cargo test --workspace` | Lulus; 71 core + 1 app test, 4 ignored |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Lulus |
+| `cargo test -p localserver-core installs_databases_from_upstream -- --ignored` | Lulus; install + init + start/stop nyata (1.071 detik) |
+| `npm run tauri build -- --no-bundle` | Lulus; `localserver.exe` v0.0.7 |
+| Smoke test runtime | Lulus; window "Localserver", single-instance menolak instance kedua |
+| `npm run version:bump` | 0.0.6 → 0.0.7 |
+
+### Git
+
+- Commit fitur v0.0.7 dan push ke
+  `https://github.com/junioriqfar/localserver.git` (`main`).
+- Push memicu workflow Release untuk membuat GitHub Release v0.0.7.
+
+### Berikutnya (0.0.8)
+
+- Supervisi Nginx/Apache + php-cgi, atau vhost generator + hosts helper.
+- Catatan: status service di memori belum dipulihkan setelah app restart;
+  health probe/orphan cleanup direncanakan pada patch berikutnya.
+
+---
+
 ## 2026-12-06 — v0.0.6: inisialisasi datadir database + kredensial lokal
 
 ### Scope

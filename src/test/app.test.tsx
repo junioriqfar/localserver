@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -141,5 +141,62 @@ describe("App", () => {
       screen.getByDisplayValue("localserver-mysql-demo"),
     ).toBeInTheDocument();
     expect(screen.getByText("Terinisialisasi")).toBeInTheDocument();
+  });
+
+  it("starts, logs, stops, and re-ports PostgreSQL", async () => {
+    const user = userEvent.setup();
+    renderApp();
+
+    await screen.findByRole("heading", { level: 1, name: "Dasbor" });
+    await user.click(screen.getByRole("button", { name: "Database" }));
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Database" }),
+    ).toBeInTheDocument();
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Inisialisasi data PostgreSQL",
+      }),
+    );
+
+    expect(await screen.findByDisplayValue("postgres")).toBeInTheDocument();
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Mulai layanan PostgreSQL",
+      }),
+    );
+
+    expect(await screen.findByText("PID 4242")).toBeInTheDocument();
+
+    await user.click(
+      await screen.findByRole("button", { name: "Lihat log PostgreSQL" }),
+    );
+
+    expect(await screen.findByText(/demo log/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Tutup" }));
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Hentikan layanan PostgreSQL",
+      }),
+    );
+
+    await waitFor(() =>
+      expect(screen.queryByText("PID 4242")).not.toBeInTheDocument(),
+    );
+
+    await user.click(
+      await screen.findByRole("button", { name: "Ubah port PostgreSQL" }),
+    );
+
+    const portInput = screen.getByLabelText("Port");
+    await user.clear(portInput);
+    await user.type(portInput, "5433");
+    await user.click(screen.getByRole("button", { name: "Simpan" }));
+
+    expect((await screen.findAllByText("5433")).length).toBeGreaterThan(0);
   });
 });

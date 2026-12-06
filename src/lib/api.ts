@@ -7,6 +7,7 @@ import type {
   AppSnapshot,
   DatabaseKind,
   DatabaseStatus,
+  DatabaseStatusEntry,
   NewSiteInput,
   ServiceKind,
   Site,
@@ -24,7 +25,7 @@ function isTauriRuntime(): boolean {
 }
 
 let mockSnapshot: AppSnapshot = {
-  version: "0.0.6",
+  version: "0.0.7",
   dataDir: "data",
   tld: "test",
   httpPort: 80,
@@ -146,6 +147,9 @@ let mockDatabaseStatus: DatabaseStatus = {
       version: "8.4.13.1",
       initialized: false,
       credential: null,
+      port: 3306,
+      status: "stopped",
+      pid: null,
     },
     {
       kind: "postgres",
@@ -153,9 +157,25 @@ let mockDatabaseStatus: DatabaseStatus = {
       version: "18.7",
       initialized: false,
       credential: null,
+      port: 5432,
+      status: "stopped",
+      pid: null,
     },
   ],
 };
+
+function updateMockDatabaseEntry(
+  kind: DatabaseKind,
+  update: (entry: DatabaseStatusEntry) => DatabaseStatusEntry,
+): DatabaseStatus {
+  mockDatabaseStatus = {
+    ...mockDatabaseStatus,
+    databases: mockDatabaseStatus.databases.map((entry) =>
+      entry.kind === kind ? update(entry) : entry,
+    ),
+  };
+  return clone(mockDatabaseStatus);
+}
 
 function withServiceStatus(
   snapshot: AppSnapshot,
@@ -259,34 +279,103 @@ export async function initializeDatabase(
 ): Promise<DatabaseStatus> {
   if (!isTauriRuntime()) {
     await new Promise((resolve) => setTimeout(resolve, 450));
+    const entry = mockDatabaseStatus.databases.find(
+      (item) => item.kind === kind,
+    );
+    const port = entry?.port ?? (kind === "mysql" ? 3306 : 5432);
     const credential =
       kind === "mysql"
         ? {
             username: "root",
             password: "localserver-mysql-demo",
-            port: 3306,
+            port,
           }
         : {
             username: "postgres",
             password: "localserver-postgres-demo",
-            port: 5432,
+            port,
           };
-    mockDatabaseStatus = {
-      ...mockDatabaseStatus,
-      databases: mockDatabaseStatus.databases.map((entry) =>
-        entry.kind === kind
-          ? {
-              ...entry,
-              version: entry.version ?? version,
-              initialized: true,
-              credential,
-            }
-          : entry,
-      ),
-    };
-    return clone(mockDatabaseStatus);
+    return updateMockDatabaseEntry(kind, (current) => ({
+      ...current,
+      version: current.version ?? version,
+      initialized: true,
+      credential,
+    }));
   }
   return invoke<DatabaseStatus>("initialize_database", { kind, version });
+}
+
+export async function startDatabase(
+  kind: DatabaseKind,
+): Promise<DatabaseStatus> {
+  if (!isTauriRuntime()) {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return updateMockDatabaseEntry(kind, (entry) => ({
+      ...entry,
+      status: "running",
+      pid: 4242,
+    }));
+  }
+  return invoke<DatabaseStatus>("start_database", { kind });
+}
+
+export async function stopDatabase(
+  kind: DatabaseKind,
+): Promise<DatabaseStatus> {
+  if (!isTauriRuntime()) {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return updateMockDatabaseEntry(kind, (entry) => ({
+      ...entry,
+      status: "stopped",
+      pid: null,
+    }));
+  }
+  return invoke<DatabaseStatus>("stop_database", { kind });
+}
+
+export async function updateDatabasePort(
+  kind: DatabaseKind,
+  port: number,
+): Promise<DatabaseStatus> {
+  if (!isTauriRuntime()) {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error("port_invalid");
+    }
+    const conflict = mockDatabaseStatus.databases.find(
+      (entry) => entry.kind !== kind && entry.port === port,
+    );
+    if (conflict) {
+      throw new Error(`port_conflict: ${conflict.kind}`);
+    }
+    return updateMockDatabaseEntry(kind, (entry) => ({
+      ...entry,
+      port,
+      credential: entry.credential ? { ...entry.credential, port } : null,
+    }));
+  }
+  return invoke<DatabaseStatus>("update_database_port", { kind, port });
+}
+
+export async function getDatabaseLog(
+  kind: DatabaseKind,
+  maxBytes?: number,
+): Promise<string> {
+  if (!isTauriRuntime()) {
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    const entry = mockDatabaseStatus.databases.find(
+      (item) => item.kind === kind,
+    );
+    const name = kind === "mysql" ? "MySQL" : "PostgreSQL";
+    return [
+      `[localserver] ${name} demo log`,
+      `[localserver] data directory: ${mockSnapshot.dataDir}/${kind}`,
+      `[localserver] listening on 127.0.0.1:${entry?.port ?? "-"}`,
+      `[localserver] process status: ${entry?.status ?? "stopped"}`,
+      `[localserver] pid: ${entry?.pid ?? "-"}`,
+    ].join("\n");
+  }
+  return invoke<string>("get_database_log", { kind, maxBytes });
 }
 
 export async function installStackComponent(

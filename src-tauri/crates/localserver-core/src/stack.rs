@@ -651,10 +651,32 @@ mod tests {
         }
     }
 
+    fn free_port() -> u16 {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.local_addr().unwrap().port()
+    }
+
+    fn wait_for_database(supervisor: &crate::process::ProcessSupervisor) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            if let Ok(Some(exit)) = supervisor.health_check()
+                && exit.success
+            {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "database did not become healthy"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
+
     #[test]
     #[ignore = "downloads MySQL and PostgreSQL binaries; run manually with --ignored"]
     fn installs_databases_from_upstream() {
         use crate::database::{self, DatabaseKind};
+        use crate::process::{ProcessStatus, ProcessSupervisor};
 
         let root = tempfile::tempdir().unwrap();
         let manifest = crate::download::embedded_manifest().unwrap();
@@ -692,25 +714,30 @@ mod tests {
         }
 
         let data_root = tempfile::tempdir().unwrap();
+        let mysql_port = free_port();
+        let postgres_port = free_port();
+
         let mysql = database::initialize_database(
             DatabaseKind::Mysql,
             root.path(),
             "8.4.13.1",
             data_root.path(),
+            mysql_port,
         )
         .unwrap();
         assert_eq!(mysql.username, "root");
-        assert_eq!(mysql.port, 3306);
+        assert_eq!(mysql.port, mysql_port);
 
         let postgres = database::initialize_database(
             DatabaseKind::Postgres,
             root.path(),
             "18.7",
             data_root.path(),
+            postgres_port,
         )
         .unwrap();
         assert_eq!(postgres.username, "postgres");
-        assert_eq!(postgres.port, 5432);
+        assert_eq!(postgres.port, postgres_port);
 
         assert!(database::is_initialized(
             data_root.path(),
@@ -733,6 +760,52 @@ mod tests {
         let credentials = database::load_credentials(data_root.path());
         assert_eq!(credentials.get(DatabaseKind::Mysql), Some(&mysql));
         assert_eq!(credentials.get(DatabaseKind::Postgres), Some(&postgres));
+
+        let mysql_spec = database::service_spec(
+            DatabaseKind::Mysql,
+            "8.4.13.1",
+            root.path(),
+            data_root.path(),
+            mysql_port,
+            &mysql,
+        )
+        .unwrap();
+        let mysql_supervisor = ProcessSupervisor::new(mysql_spec)
+            .with_stop_timeout(std::time::Duration::from_secs(30));
+        mysql_supervisor.start().unwrap();
+        wait_for_database(&mysql_supervisor);
+        assert_eq!(mysql_supervisor.state().status, ProcessStatus::Running);
+        assert!(
+            fs::metadata(database::log_path(data_root.path(), DatabaseKind::Mysql))
+                .unwrap()
+                .len()
+                > 0
+        );
+        mysql_supervisor.stop().unwrap();
+        assert_eq!(mysql_supervisor.state().status, ProcessStatus::Stopped);
+
+        let postgres_spec = database::service_spec(
+            DatabaseKind::Postgres,
+            "18.7",
+            root.path(),
+            data_root.path(),
+            postgres_port,
+            &postgres,
+        )
+        .unwrap();
+        let postgres_supervisor = ProcessSupervisor::new(postgres_spec)
+            .with_stop_timeout(std::time::Duration::from_secs(30));
+        postgres_supervisor.start().unwrap();
+        wait_for_database(&postgres_supervisor);
+        assert_eq!(postgres_supervisor.state().status, ProcessStatus::Running);
+        assert!(
+            fs::metadata(database::log_path(data_root.path(), DatabaseKind::Postgres))
+                .unwrap()
+                .len()
+                > 0
+        );
+        postgres_supervisor.stop().unwrap();
+        assert_eq!(postgres_supervisor.state().status, ProcessStatus::Stopped);
     }
 
     #[test]

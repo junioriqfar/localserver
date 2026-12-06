@@ -1,6 +1,6 @@
 # Localserver — Planning
 
-> Status: **v0.0.6 — inisialisasi datadir database + kredensial lokal**, 2026-12-06.
+> Status: **v0.0.7 — service supervision MySQL/PostgreSQL + port dinamis**, 2026-12-06.
 > Dokumen ini adalah sumber kebenaran untuk scope, arsitektur, dan roadmap.
 > Setiap perubahan kode wajib memperbarui bagian terkait dan menambah entri di
 > [`HISTORY.md`](./HISTORY.md).
@@ -44,6 +44,7 @@ Prinsip:
 | Auto-start | Opsional saat login Windows |
 | Penyimpanan | JSON untuk config/state sekarang; SQLite untuk log/job menyusul |
 | Kredensial DB | Password acak 32 hex, disimpan di `data/credentials.json` |
+| Port DB | Default 3306/5432; dapat diubah dari UI dengan deteksi bentrok |
 | Lisensi | MIT |
 | Versioning | Baseline 0.0.1; setiap perubahan menaikkan patch (0.0.2, 0.0.3, dst.) |
 
@@ -237,11 +238,13 @@ Catatan riset:
 
 Saat ini:
 
-- `data/config.json`: `tld`, `httpPort`, `httpsPort`.
+- `data/config.json`: `tld`, `httpPort`, `httpsPort`, `mysqlPort`,
+  `postgresPort`.
 - `data/sites.json`: array site.
 - `data/mysql/` + `data/mysql.ini`: datadir dan konfigurasi MySQL.
 - `data/postgres/`: datadir PostgreSQL.
 - `data/credentials.json`: kredensial acak MySQL/PostgreSQL (plaintext lokal).
+- `data/logs/mysql.log` dan `data/logs/postgres.log`: log service.
 - `localStorage`: preferensi UI (`language`, `theme`).
 
 Menyusul (M1/M2):
@@ -264,7 +267,8 @@ Menyusul (M1/M2):
   routing Nginx → Apache) dan tab Komponen (katalog lengkap Adminer, Nginx,
   Apache, PHP 8.2/8.3/8.4, MySQL, PostgreSQL; install + progress unduhan).
 - Databases: status installed/initialized, inisialisasi datadir, kredensial
-  lokal (show/hide), port, data dir, Adminer (soon).
+  lokal (show/hide), start/stop service, health/PID, ubah port dengan deteksi
+  bentrok, dialog log tail, data dir, Adminer (soon).
 - Settings: switch tema, Select bahasa, runtime read-only pada prototipe.
 - Palet emerald/teal + netral hangat, ikon lucide, tooltip untuk aksi ikon,
   tema terang/gelap, dan ikon aplikasi Localserver.
@@ -302,10 +306,11 @@ Menyusul (M1/M2):
 - [x] Fondasi process supervisor: process tree, graceful stop, health command,
       status; teruji dengan proses Windows nyata.
 - [x] Inisialisasi datadir MySQL/PostgreSQL + kredensial acak tersimpan.
-- [ ] Provisioning database/user tambahan + start/stop service database.
+- [x] Service supervision MySQL/PostgreSQL: start/stop, health check, log tail,
+      port dinamis + deteksi bentrok.
+- [ ] Provisioning database/user tambahan.
 - [ ] Supervisi nyata Nginx + php-cgi per versi.
-- [ ] Supervisi MySQL & PostgreSQL.
-- [ ] Log viewer dan integrasi health check ke state/UI.
+- [ ] Log viewer umum untuk semua service (database sudah).
 
 ### M2 — Vhost + elevasi
 
@@ -337,15 +342,16 @@ tunnel.
 
 ### 6.1 Yang sudah ada
 
-Frontend (Vitest + Testing Library, 17 test):
+Frontend (Vitest + Testing Library, 18 test):
 
 - `src/lib/i18n.test.ts` — terjemahan ID/EN + interpolasi.
 - `src/lib/sites.test.ts` — normalisasi/validasi nama site dan domain.
 - `src/test/app.test.tsx` — render dashboard, ganti bahasa lewat
   DropdownMenu, tambah site lewat shadcn Select, install Adminer dari tab
-  Komponen, dan inisialisasi MySQL + reveal kredensial di halaman Databases.
+  Komponen, inisialisasi MySQL + reveal kredensial, dan lifecycle
+  PostgreSQL (start/stop/log/ubah port).
 
-Rust (`cargo test --workspace`, 59 test + 4 ignored):
+Rust (`cargo test --workspace`, 71 core + 1 app + 4 ignored):
 
 - Core `config` / `domain` — default port/TLD, serialisasi camelCase, daftar
   PHP, normalisasi/validasi nama site, kelengkapan service.
@@ -355,9 +361,11 @@ Rust (`cargo test --workspace`, 59 test + 4 ignored):
 - Core `stack` — katalog installed-state, install file tunggal, install
   arsip, idempotensi, error checksum, dan kontrak JSON catalog.
 - Core `process` — state machine supervisor, graceful stop, force kill,
-  health check, spawn failure, dan start/stop proses Windows nyata.
+  health check, spawn failure, env command, log redirection, dan start/stop
+  proses Windows nyata.
 - Core `database` — deteksi datadir initialized, credential store, password
-  acak 32 hex, error path, dan init MySQL/PostgreSQL nyata lewat test ignored.
+  acak 32 hex, port config, spec service MySQL/PostgreSQL, health, log tail,
+  deteksi port bentrok, dan init + start/stop nyata lewat test ignored.
 - Test ignored `installs_adminer_from_upstream` — unduhan nyata Adminer dari
   GitHub + verifikasi checksum + file hasil install; dijalankan manual dan
   lulus.
@@ -368,25 +376,25 @@ Rust (`cargo test --workspace`, 59 test + 4 ignored):
   1.30.8 dan Apache 2.4.71, install arsip, serta verifikasi `nginx.exe` dan
   `httpd.exe`; dijalankan manual dan lulus.
 - Test ignored `installs_databases_from_upstream` — unduhan nyata MySQL
-  8.4.13.1 dan PostgreSQL 18.7 (~670 MB), install arsip, inisialisasi datadir,
-  serta verifikasi `mysqld.exe`/`postgres.exe` dan kredensial; dijalankan
-  manual dan lulus (586 detik).
+  8.4.13.1 dan PostgreSQL 18.7 (~670 MB), install arsip, inisialisasi datadir
+  pada port bebas, start + health + log + stop MySQL dan PostgreSQL; lulus
+  dalam 1.071 detik.
 
-### 6.2 Status verifikasi (2026-12-06, v0.0.6)
+### 6.2 Status verifikasi (2026-12-06, v0.0.7)
 
 | Pemeriksaan | Hasil |
 | --- | --- |
-| `npm run check` | Lulus; typecheck + 17/17 test + build |
-| `npm run build` | Lulus; 486,75 kB JS (gzip 146,13 kB), 68,65 kB CSS (gzip 11,74 kB) |
-| `cargo test --workspace` | Lulus, 59/59 test (4 ignored) |
+| `npm run check` | Lulus; typecheck + 18/18 test + build |
+| `npm run build` | Lulus; 497,13 kB JS (gzip 148,70 kB), 69,31 kB CSS (gzip 11,84 kB) |
+| `cargo test --workspace` | Lulus, 71 core + 1 app test (4 ignored) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Lulus |
 | `cargo build --workspace` | Lulus |
-| `cargo test -p localserver-core installs_databases_from_upstream -- --ignored` | Lulus; install + init MySQL/PostgreSQL nyata (586 detik) |
-| `npm run tauri build -- --no-bundle` | Lulus; `localserver.exe` v0.0.6 |
+| `cargo test -p localserver-core installs_databases_from_upstream -- --ignored` | Lulus; install + init + start/stop MySQL/PostgreSQL nyata (1.071 detik) |
+| `npm run tauri build -- --no-bundle` | Lulus; `localserver.exe` v0.0.7 |
 | Smoke test runtime | Lulus; window "Localserver", single-instance menolak instance kedua |
 | Visual check | Dashboard via Edge headless; tab Komponen memakai design system yang sama dan diuji Vitest |
-| `npm run version:bump` | Berhasil set 0.0.6 di semua manifest |
-| `.github/workflows/release.yml` | Auto-release portable zip + exe + SHA256SUMS; v0.0.5 terbit sukses |
+| `npm run version:bump` | Berhasil set 0.0.7 di semua manifest |
+| `.github/workflows/release.yml` | Auto-release portable zip + exe + SHA256SUMS; v0.0.6 terbit sukses |
 
 **Toolchain C++ (resolved 2026-12-06):** VS Installer menambahkan
 `Microsoft.VisualStudio.Component.VC.Tools.x86.x64` dan
@@ -398,9 +406,9 @@ mengonfirmasi komponen, `excpt.h` dan `lib/x64/msvcrt.lib` tersedia.
 - Test integrasi orchestrator untuk komponen arsip besar dengan fixture lokal.
 - Integration test generator config Nginx/Apache (snapshot string).
 - Test hosts block dan rollback.
-- Test inisialisasi datadir MySQL/PostgreSQL sudah ada; lanjut test start/stop
-  service dan provisioning database/user tambahan.
-- Smoke test manual untuk start/stop service nyata dan trust CA.
+- Test start/stop + log database sudah ada; lanjut test provisioning
+  database/user tambahan dan service web (Nginx/php-cgi).
+- Smoke test manual untuk perubahan port saat service berhenti dan trust CA.
 - CI Windows: release workflow menjalankan frontend check, Rust test, build,
   packaging, dan publikasi GitHub Release.
 
@@ -431,6 +439,8 @@ npm run tauri build -- --no-bundle
 | PHP build butuh VC++ Runtime (VS16/VS17) | php.exe gagal start | Sertakan VC++ Redistributable atau dokumentasikan prerequisite |
 | Binary database besar (MySQL/PostgreSQL) | Unduhan lama, disk besar | Unduh on-demand + checksum; tampilkan ukuran sebelum install |
 | Kredensial DB plaintext di `data/credentials.json` | Bocor bila folder dibagikan | Batasi izin folder; pertimbangkan DPAPI/credential manager di rilis berikutnya |
+| Status service hilang saat app restart / proses orphan | UI tidak tahu service masih hidup | Health probe saat startup + orphan cleanup pada patch berikutnya |
+| Port DB berubah saat service berjalan | Konflik/refused | UI mengunci edit port saat running; backend menolak |
 | VC++ Redistributable | Binary tidak jalan | Bootstrap/dokumentasi prerequisite |
 | Toolchain C++ tidak lengkap | Build Rust gagal | Resolved 2026-12-06: VC.Tools + Windows 11 SDK terpasang |
 | Path > 260 karakter | Instalasi gagal | Path pendek + dukungan long path |
@@ -504,8 +514,8 @@ Riset dilakukan 2026-12-06; verifikasi ulang versi sebelum implementasi.
 3. Apakah installer MSI/NSIS diperlukan di luar portable zip?
 4. Branding final (ikon awal sudah dibuat dari `public/localserver.svg`).
 5. Apakah auto-start memakai plugin Tauri `autostart` atau registry langsung.
-6. Prioritas 0.0.7: service supervision nyata (Nginx/PHP/MySQL/PostgreSQL)
-   atau vhost generator + hosts helper?
+6. Prioritas 0.0.8: supervision Nginx/Apache + php-cgi, atau vhost generator
+   + hosts helper?
 
 ## 10. Protokol update dokumen
 

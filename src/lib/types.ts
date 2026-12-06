@@ -80,6 +80,9 @@ export interface DatabaseStatusEntry {
   version: string | null;
   initialized: boolean;
   credential: DatabaseCredential | null;
+  port: number;
+  status: ServiceStatus;
+  pid: number | null;
 }
 
 export interface DatabaseStatus {

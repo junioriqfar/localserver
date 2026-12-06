@@ -1,12 +1,11 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::state::{AppSnapshot, AppState};
 use localserver_core::database::{
-    DatabaseKind, DatabaseStatus, DatabaseStatusEntry,
-    initialize_database as initialize_database_core, is_initialized, load_credentials,
+    DatabaseKind, DatabaseStatus, initialize_database as initialize_database_core,
 };
 use localserver_core::domain::service::{ServiceId, ServiceStatus};
 use localserver_core::domain::site::NewSiteInput;
@@ -18,6 +17,7 @@ use localserver_core::storage;
 
 static INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static DATABASE_INIT_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+static DATABASE_OPERATION_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
 struct InstallGuard;
 
@@ -50,6 +50,23 @@ impl DatabaseInitGuard {
 impl Drop for DatabaseInitGuard {
     fn drop(&mut self) {
         DATABASE_INIT_IN_PROGRESS.store(false, Ordering::SeqCst);
+    }
+}
+
+struct DatabaseOperationGuard;
+
+impl DatabaseOperationGuard {
+    fn acquire() -> Result<Self, String> {
+        DATABASE_OPERATION_IN_PROGRESS
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .map(|_| Self)
+            .map_err(|_| "another database start or stop is already running".to_string())
+    }
+}
+
+impl Drop for DatabaseOperationGuard {
+    fn drop(&mut self) {
+        DATABASE_OPERATION_IN_PROGRESS.store(false, Ordering::SeqCst);
     }
 }
 
@@ -133,19 +150,21 @@ pub async fn install_stack_component(
 }
 
 #[tauri::command]
-pub fn get_database_status() -> Result<DatabaseStatus, String> {
-    database_status()
+pub fn get_database_status(state: State<'_, AppState>) -> Result<DatabaseStatus, String> {
+    state.database_status()
 }
 
 #[tauri::command]
 pub async fn initialize_database(
     kind: DatabaseKind,
     version: String,
+    state: State<'_, AppState>,
 ) -> Result<DatabaseStatus, String> {
     let _guard = DatabaseInitGuard::acquire()?;
     let manifest = embedded_manifest().map_err(|error| error.to_string())?;
     let stack_root = storage::stack_dir();
     let data_root = storage::data_dir();
+    let port = state.database_port(kind);
 
     let component = manifest
         .components
@@ -160,43 +179,48 @@ pub async fn initialize_database(
     }
 
     tauri::async_runtime::spawn_blocking(move || {
-        initialize_database_core(kind, &stack_root, &version, &data_root)
+        initialize_database_core(kind, &stack_root, &version, &data_root, port)
             .map(|_| ())
             .map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| format!("database initialization task failed: {error}"))??;
 
-    database_status()
+    state.database_status()
 }
 
-fn database_status() -> Result<DatabaseStatus, String> {
-    let manifest = embedded_manifest().map_err(|error| error.to_string())?;
-    let stack_root = storage::stack_dir();
-    let data_root = storage::data_dir();
-    let credentials = load_credentials(&data_root);
+#[tauri::command]
+pub async fn start_database(kind: DatabaseKind, app: AppHandle) -> Result<DatabaseStatus, String> {
+    let _guard = DatabaseOperationGuard::acquire()?;
 
-    let databases = [DatabaseKind::Mysql, DatabaseKind::Postgres]
-        .into_iter()
-        .map(|kind| {
-            let installed_version = manifest
-                .components
-                .iter()
-                .find(|component| {
-                    component.kind == ComponentKind::from(kind)
-                        && is_installed(&stack_root, component)
-                })
-                .map(|component| component.version.clone());
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().start_database(kind))
+        .await
+        .map_err(|error| format!("database start task failed: {error}"))?
+}
 
-            DatabaseStatusEntry {
-                kind,
-                installed: installed_version.is_some(),
-                version: installed_version,
-                initialized: is_initialized(&data_root, kind),
-                credential: credentials.get(kind).cloned(),
-            }
-        })
-        .collect();
+#[tauri::command]
+pub async fn stop_database(kind: DatabaseKind, app: AppHandle) -> Result<DatabaseStatus, String> {
+    let _guard = DatabaseOperationGuard::acquire()?;
 
-    Ok(DatabaseStatus { databases })
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().stop_database(kind))
+        .await
+        .map_err(|error| format!("database stop task failed: {error}"))?
+}
+
+#[tauri::command]
+pub fn update_database_port(
+    kind: DatabaseKind,
+    port: u16,
+    state: State<'_, AppState>,
+) -> Result<DatabaseStatus, String> {
+    state.update_database_port(kind, port)
+}
+
+#[tauri::command]
+pub fn get_database_log(
+    kind: DatabaseKind,
+    max_bytes: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    Ok(state.database_log(kind, max_bytes))
 }

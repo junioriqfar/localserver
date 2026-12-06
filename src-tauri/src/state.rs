@@ -1,16 +1,29 @@
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
 use localserver_core::config::{AppConfig, PHP_VERSIONS};
+use localserver_core::database::{
+    self, DatabaseCredential, DatabaseKind, DatabaseStatus, DatabaseStatusEntry,
+};
 use localserver_core::domain::service::{
     ServiceId, ServiceSnapshot, ServiceStatus, default_services,
 };
 use localserver_core::domain::site::{
     NewSiteInput, Site, WebServer, normalize_site_name, site_domain,
 };
+use localserver_core::download::{ComponentKind, embedded_manifest};
+use localserver_core::process::{ProcessStatus, ProcessSupervisor};
+use localserver_core::stack::{component_dir, is_installed};
 use localserver_core::storage;
+
+const DATABASE_START_TIMEOUT: Duration = Duration::from_secs(30);
+const DATABASE_HEALTH_INTERVAL: Duration = Duration::from_millis(500);
+const LOG_TAIL_BYTES: usize = 4_000;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,6 +43,7 @@ pub struct AppState {
     config: Mutex<AppConfig>,
     services: Mutex<Vec<ServiceSnapshot>>,
     sites: Mutex<Vec<Site>>,
+    databases: Mutex<HashMap<DatabaseKind, Arc<ProcessSupervisor>>>,
 }
 
 impl AppState {
@@ -46,6 +60,7 @@ impl AppState {
             config: Mutex::new(config),
             services: Mutex::new(default_services()),
             sites: Mutex::new(sites),
+            databases: Mutex::new(HashMap::new()),
         }
     }
 
@@ -151,6 +166,305 @@ impl AppState {
         Ok(self.snapshot())
     }
 
+    pub fn database_port(&self, kind: DatabaseKind) -> u16 {
+        let defaults = AppConfig::default();
+        match self.config.lock() {
+            Ok(config) => match kind {
+                DatabaseKind::Mysql => config.mysql_port,
+                DatabaseKind::Postgres => config.postgres_port,
+            },
+            Err(_) => match kind {
+                DatabaseKind::Mysql => defaults.mysql_port,
+                DatabaseKind::Postgres => defaults.postgres_port,
+            },
+        }
+    }
+
+    pub fn set_database_port(&self, kind: DatabaseKind, port: u16) -> Result<(), String> {
+        let config = {
+            let mut config = self
+                .config
+                .lock()
+                .map_err(|_| "config store is unavailable")?;
+            match kind {
+                DatabaseKind::Mysql => config.mysql_port = port,
+                DatabaseKind::Postgres => config.postgres_port = port,
+            }
+            config.clone()
+        };
+
+        storage::save_json(&self.data_dir.join("config.json"), &config)
+    }
+
+    pub fn database_status(&self) -> Result<DatabaseStatus, String> {
+        let manifest = embedded_manifest().map_err(|error| error.to_string())?;
+        let stack_root = storage::stack_dir();
+        let credentials = database::load_credentials(&self.data_dir);
+        let ports = [
+            (DatabaseKind::Mysql, self.database_port(DatabaseKind::Mysql)),
+            (
+                DatabaseKind::Postgres,
+                self.database_port(DatabaseKind::Postgres),
+            ),
+        ];
+        let databases = self
+            .databases
+            .lock()
+            .map_err(|_| "database supervisor store is unavailable")?;
+
+        let entries = ports
+            .into_iter()
+            .map(|(kind, port)| {
+                let installed_version = manifest
+                    .components
+                    .iter()
+                    .find(|component| {
+                        component.kind == ComponentKind::from(kind)
+                            && is_installed(&stack_root, component)
+                    })
+                    .map(|component| component.version.clone());
+                let (status, pid) = match databases.get(&kind) {
+                    Some(supervisor) => {
+                        let state = supervisor.state();
+                        (service_status_from_process(state.status), state.pid)
+                    }
+                    None => (ServiceStatus::Stopped, None),
+                };
+
+                DatabaseStatusEntry {
+                    kind,
+                    installed: installed_version.is_some(),
+                    version: installed_version,
+                    initialized: database::is_initialized(&self.data_dir, kind),
+                    credential: credentials.get(kind).cloned(),
+                    port,
+                    status,
+                    pid,
+                }
+            })
+            .collect();
+
+        Ok(DatabaseStatus { databases: entries })
+    }
+
+    pub fn start_database(&self, kind: DatabaseKind) -> Result<DatabaseStatus, String> {
+        let stack_root = storage::stack_dir();
+        let data_root = self.data_dir.clone();
+
+        let version = self
+            .installed_version(kind)?
+            .ok_or_else(|| format!("{kind} is not installed"))?;
+
+        if !database::is_initialized(&data_root, kind) {
+            return Err(format!("{kind} is not initialized"));
+        }
+
+        let credential = database::load_credentials(&data_root)
+            .get(kind)
+            .cloned()
+            .ok_or_else(|| format!("{kind} credentials are missing; re-initialize the database"))?;
+
+        let port = self.database_port(kind);
+
+        let already_running = {
+            let databases = self
+                .databases
+                .lock()
+                .map_err(|_| "database supervisor store is unavailable")?;
+            databases
+                .get(&kind)
+                .map(|supervisor| {
+                    matches!(
+                        supervisor.state().status,
+                        ProcessStatus::Starting | ProcessStatus::Running
+                    )
+                })
+                .unwrap_or(false)
+        };
+        if already_running {
+            return self.database_status();
+        }
+
+        if !database::port_available(port) {
+            return Err(format!("port {port} is already in use"));
+        }
+
+        let spec =
+            database::service_spec(kind, &version, &stack_root, &data_root, port, &credential)
+                .map_err(|error| error.to_string())?;
+        let supervisor = Arc::new(
+            ProcessSupervisor::new(spec).with_stop_timeout(database::SERVICE_STOP_TIMEOUT),
+        );
+
+        {
+            let mut databases = self
+                .databases
+                .lock()
+                .map_err(|_| "database supervisor store is unavailable")?;
+            databases.insert(kind, supervisor.clone());
+        }
+
+        if let Err(error) = supervisor.start() {
+            let _ = supervisor.stop();
+            return Err(format!(
+                "failed to start {kind}: {error}{}",
+                log_suffix(&data_root, kind, &credential)
+            ));
+        }
+
+        let deadline = Instant::now() + DATABASE_START_TIMEOUT;
+        loop {
+            let state = supervisor.state();
+            if state.status != ProcessStatus::Running {
+                let _ = supervisor.stop();
+                let details = state
+                    .last_error
+                    .unwrap_or_else(|| format!("process is {:?}", state.status));
+                return Err(format!(
+                    "{kind} failed during startup: {details}{}",
+                    log_suffix(&data_root, kind, &credential)
+                ));
+            }
+
+            match supervisor.health_check() {
+                Ok(None) => break,
+                Ok(Some(exit)) if exit.success => break,
+                Ok(Some(_)) | Err(_) => {}
+            }
+
+            if Instant::now() >= deadline {
+                let _ = supervisor.stop();
+                return Err(format!(
+                    "{kind} did not become healthy within {}s{}",
+                    DATABASE_START_TIMEOUT.as_secs(),
+                    log_suffix(&data_root, kind, &credential)
+                ));
+            }
+            thread::sleep(DATABASE_HEALTH_INTERVAL);
+        }
+
+        self.database_status()
+    }
+
+    pub fn stop_database(&self, kind: DatabaseKind) -> Result<DatabaseStatus, String> {
+        let supervisor = {
+            let databases = self
+                .databases
+                .lock()
+                .map_err(|_| "database supervisor store is unavailable")?;
+            databases.get(&kind).cloned()
+        };
+
+        if let Some(supervisor) = supervisor {
+            supervisor
+                .stop()
+                .map_err(|error| format!("failed to stop {kind}: {error}"))?;
+        }
+
+        self.database_status()
+    }
+
+    pub fn update_database_port(
+        &self,
+        kind: DatabaseKind,
+        port: u16,
+    ) -> Result<DatabaseStatus, String> {
+        if port == 0 {
+            return Err("database port must be greater than 0".to_string());
+        }
+
+        let config = self
+            .config
+            .lock()
+            .map(|config| config.clone())
+            .map_err(|_| "config store is unavailable")?;
+        let other_kind = match kind {
+            DatabaseKind::Mysql => DatabaseKind::Postgres,
+            DatabaseKind::Postgres => DatabaseKind::Mysql,
+        };
+        let other_port = match other_kind {
+            DatabaseKind::Mysql => config.mysql_port,
+            DatabaseKind::Postgres => config.postgres_port,
+        };
+
+        if port == other_port {
+            return Err(format!("port {port} is already assigned to {other_kind}"));
+        }
+        if port == config.http_port || port == config.https_port {
+            return Err(format!("port {port} is already used by the web server"));
+        }
+
+        {
+            let databases = self
+                .databases
+                .lock()
+                .map_err(|_| "database supervisor store is unavailable")?;
+            if let Some(supervisor) = databases.get(&kind) {
+                let status = supervisor.state().status;
+                if matches!(
+                    status,
+                    ProcessStatus::Starting | ProcessStatus::Running | ProcessStatus::Stopping
+                ) {
+                    return Err(format!("stop {kind} before changing its port"));
+                }
+            }
+        }
+
+        if !database::port_available(port) {
+            return Err(format!("port {port} is already in use"));
+        }
+
+        let initialized = database::is_initialized(&self.data_dir, kind);
+        let mysql_basedir = if initialized && kind == DatabaseKind::Mysql {
+            let version = self.installed_version(kind)?.ok_or_else(|| {
+                "cannot update MySQL configuration because MySQL is not installed".to_string()
+            })?;
+            Some(component_dir(
+                &storage::stack_dir(),
+                ComponentKind::Mysql,
+                &version,
+            ))
+        } else {
+            None
+        };
+
+        self.set_database_port(kind, port)?;
+
+        if initialized {
+            if let Some(basedir) = mysql_basedir {
+                let data_path = database::datadir(&self.data_dir, kind);
+                database::rewrite_mysql_config(&self.data_dir, &basedir, &data_path, port)
+                    .map_err(|error| error.to_string())?;
+            }
+
+            let mut credentials = database::load_credentials(&self.data_dir);
+            if let Some(credential) = credentials.get(kind).cloned() {
+                credentials.set(kind, DatabaseCredential { port, ..credential });
+                database::save_credentials(&self.data_dir, &credentials)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+
+        self.database_status()
+    }
+
+    pub fn database_log(&self, kind: DatabaseKind, max_bytes: Option<usize>) -> String {
+        database::tail_log(&self.data_dir, kind, max_bytes)
+    }
+
+    fn installed_version(&self, kind: DatabaseKind) -> Result<Option<String>, String> {
+        let manifest = embedded_manifest().map_err(|error| error.to_string())?;
+        let stack_root = storage::stack_dir();
+
+        Ok(manifest
+            .components
+            .iter()
+            .find(|component| {
+                component.kind == ComponentKind::from(kind) && is_installed(&stack_root, component)
+            })
+            .map(|component| component.version.clone()))
+    }
+
     fn persist_sites(&self) -> Result<(), String> {
         let sites = self
             .sites
@@ -159,6 +473,29 @@ impl AppState {
             .clone();
         storage::save_json(&self.data_dir.join("sites.json"), &sites)
     }
+}
+
+fn service_status_from_process(status: ProcessStatus) -> ServiceStatus {
+    match status {
+        ProcessStatus::Starting => ServiceStatus::Starting,
+        ProcessStatus::Running => ServiceStatus::Running,
+        ProcessStatus::Error => ServiceStatus::Error,
+        ProcessStatus::Stopped | ProcessStatus::Stopping => ServiceStatus::Stopped,
+    }
+}
+
+fn log_suffix(data_root: &Path, kind: DatabaseKind, credential: &DatabaseCredential) -> String {
+    let tail = database::tail_log(data_root, kind, Some(LOG_TAIL_BYTES));
+    if tail.trim().is_empty() {
+        return String::new();
+    }
+
+    let tail = if credential.password.is_empty() {
+        tail
+    } else {
+        tail.replace(&credential.password, "[redacted]")
+    };
+    format!("\n{tail}")
 }
 
 fn seed_site() -> Site {
@@ -170,5 +507,34 @@ fn seed_site() -> Site {
         php_version: "8.4".to_string(),
         web_server: WebServer::Nginx,
         ssl: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_process_statuses_to_service_statuses() {
+        assert_eq!(
+            service_status_from_process(ProcessStatus::Starting),
+            ServiceStatus::Starting
+        );
+        assert_eq!(
+            service_status_from_process(ProcessStatus::Running),
+            ServiceStatus::Running
+        );
+        assert_eq!(
+            service_status_from_process(ProcessStatus::Stopping),
+            ServiceStatus::Stopped
+        );
+        assert_eq!(
+            service_status_from_process(ProcessStatus::Stopped),
+            ServiceStatus::Stopped
+        );
+        assert_eq!(
+            service_status_from_process(ProcessStatus::Error),
+            ServiceStatus::Error
+        );
     }
 }

@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::domain::service::ServiceStatus;
 use crate::download::ComponentKind;
+use crate::process::{CommandSpec, ServiceProcessSpec};
 use crate::stack::component_dir;
 use crate::storage;
 
@@ -17,9 +19,11 @@ const INIT_TIMEOUT: Duration = Duration::from_secs(120);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const SERVER_START_TIMEOUT: Duration = Duration::from_secs(60);
 const SERVER_STOP_TIMEOUT: Duration = Duration::from_secs(30);
-const LOG_TAIL_BYTES: usize = 2_000;
+const ERROR_TAIL_BYTES: usize = 2_000;
+pub const LOG_TAIL_BYTES: usize = 64 * 1024;
+pub const SERVICE_STOP_TIMEOUT: Duration = Duration::from_secs(30);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DatabaseKind {
     Mysql,
@@ -91,6 +95,9 @@ pub struct DatabaseStatusEntry {
     pub version: Option<String>,
     pub initialized: bool,
     pub credential: Option<DatabaseCredential>,
+    pub port: u16,
+    pub status: ServiceStatus,
+    pub pid: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,6 +234,152 @@ pub fn save_credentials(
         .map_err(DatabaseError::CredentialsStore)
 }
 
+pub fn log_path(data_root: &Path, kind: DatabaseKind) -> PathBuf {
+    data_root.join("logs").join(format!("{}.log", kind.slug()))
+}
+
+pub fn tail_log(data_root: &Path, kind: DatabaseKind, max_bytes: Option<usize>) -> String {
+    let max_bytes = max_bytes.unwrap_or(LOG_TAIL_BYTES);
+    let Ok(bytes) = fs::read(log_path(data_root, kind)) else {
+        return String::new();
+    };
+    let start = bytes.len().saturating_sub(max_bytes);
+    String::from_utf8_lossy(&bytes[start..]).to_string()
+}
+
+pub fn port_available(port: u16) -> bool {
+    TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+fn mysql_config_contents(basedir: &Path, datadir: &Path, port: u16) -> String {
+    format!(
+        "[mysqld]
+basedir={}
+datadir={}
+port={port}
+mysqlx=OFF
+bind-address=127.0.0.1
+",
+        path_argument(basedir),
+        path_argument(datadir)
+    )
+}
+
+pub fn rewrite_mysql_config(
+    data_root: &Path,
+    basedir: &Path,
+    datadir: &Path,
+    port: u16,
+) -> Result<(), DatabaseError> {
+    fs::write(
+        mysql_config_path(data_root),
+        mysql_config_contents(basedir, datadir, port),
+    )
+    .map_err(io_error(DatabaseKind::Mysql, "writing mysql.ini"))
+}
+
+pub fn service_spec(
+    kind: DatabaseKind,
+    version: &str,
+    stack_root: &Path,
+    data_root: &Path,
+    port: u16,
+    credential: &DatabaseCredential,
+) -> Result<ServiceProcessSpec, DatabaseError> {
+    let component_root = component_dir(stack_root, ComponentKind::from(kind), version);
+    let bin_dir = component_root.join("bin");
+    let logs_dir = data_root.join("logs");
+    fs::create_dir_all(&logs_dir).map_err(io_error(kind, "creating the database log directory"))?;
+    let log = log_path(data_root, kind);
+
+    match kind {
+        DatabaseKind::Mysql => {
+            ensure_binary(&bin_dir.join("mysqld.exe"), kind, version)?;
+            ensure_binary(&bin_dir.join("mysqladmin.exe"), kind, version)?;
+
+            let mysqld = bin_dir.join("mysqld.exe");
+            let mysqladmin = bin_dir.join("mysqladmin.exe");
+            let env = vec![("MYSQL_PWD".to_string(), credential.password.clone())];
+            let mysqladmin_args = |verb: &str| {
+                vec![
+                    "--protocol=tcp".to_string(),
+                    "-h127.0.0.1".to_string(),
+                    format!("-P{port}"),
+                    "-uroot".to_string(),
+                    "--connect-timeout=2".to_string(),
+                    verb.to_string(),
+                ]
+            };
+
+            Ok(ServiceProcessSpec {
+                executable: mysqld.to_string_lossy().into_owned(),
+                args: vec![
+                    format!("--defaults-file={}", mysql_config_path(data_root).display()),
+                    format!("--port={port}"),
+                    "--console".to_string(),
+                ],
+                working_dir: Some(bin_dir),
+                log_path: Some(log),
+                graceful_stop: Some(CommandSpec {
+                    executable: mysqladmin.to_string_lossy().into_owned(),
+                    args: mysqladmin_args("shutdown"),
+                    env: env.clone(),
+                }),
+                health_check: Some(CommandSpec {
+                    executable: mysqladmin.to_string_lossy().into_owned(),
+                    args: mysqladmin_args("ping"),
+                    env,
+                }),
+            })
+        }
+        DatabaseKind::Postgres => {
+            ensure_binary(&bin_dir.join("postgres.exe"), kind, version)?;
+            ensure_binary(&bin_dir.join("pg_ctl.exe"), kind, version)?;
+            ensure_binary(&bin_dir.join("pg_isready.exe"), kind, version)?;
+
+            let postgres = bin_dir.join("postgres.exe");
+            let pg_ctl = bin_dir.join("pg_ctl.exe");
+            let pg_isready = bin_dir.join("pg_isready.exe");
+            let data_path = datadir(data_root, kind);
+
+            Ok(ServiceProcessSpec {
+                executable: postgres.to_string_lossy().into_owned(),
+                args: vec![
+                    "-D".to_string(),
+                    data_path.to_string_lossy().into_owned(),
+                    "-p".to_string(),
+                    port.to_string(),
+                    "-h".to_string(),
+                    "127.0.0.1".to_string(),
+                ],
+                working_dir: Some(bin_dir),
+                log_path: Some(log),
+                graceful_stop: Some(CommandSpec {
+                    executable: pg_ctl.to_string_lossy().into_owned(),
+                    args: vec![
+                        "-D".to_string(),
+                        data_path.to_string_lossy().into_owned(),
+                        "stop".to_string(),
+                        "-m".to_string(),
+                        "fast".to_string(),
+                    ],
+                    env: Vec::new(),
+                }),
+                health_check: Some(CommandSpec {
+                    executable: pg_isready.to_string_lossy().into_owned(),
+                    args: vec![
+                        "-h".to_string(),
+                        "127.0.0.1".to_string(),
+                        "-p".to_string(),
+                        port.to_string(),
+                    ],
+                    env: Vec::new(),
+                }),
+            })
+        }
+    }
+}
+
 pub fn generate_password() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
@@ -236,6 +389,7 @@ pub fn initialize_database(
     stack_root: &Path,
     version: &str,
     data_root: &Path,
+    port: u16,
 ) -> Result<DatabaseCredential, DatabaseError> {
     if is_initialized(data_root, kind) {
         return load_credentials(data_root)
@@ -278,8 +432,10 @@ pub fn initialize_database(
     };
 
     match kind {
-        DatabaseKind::Mysql => initialize_mysql(&bin_dir, &component_root, data_root, &data_path),
-        DatabaseKind::Postgres => initialize_postgres(&bin_dir, data_root, &data_path),
+        DatabaseKind::Mysql => {
+            initialize_mysql(&bin_dir, &component_root, data_root, &data_path, port)
+        }
+        DatabaseKind::Postgres => initialize_postgres(&bin_dir, data_root, &data_path, port),
     }
 }
 
@@ -300,17 +456,14 @@ fn initialize_mysql(
     basedir: &Path,
     data_root: &Path,
     data_path: &Path,
+    port: u16,
 ) -> Result<DatabaseCredential, DatabaseError> {
     let kind = DatabaseKind::Mysql;
     let mysqld = bin_dir.join("mysqld.exe");
     let mysqladmin = bin_dir.join("mysqladmin.exe");
     let config_path = mysql_config_path(data_root);
 
-    let config = format!(
-        "[mysqld]\nbasedir={}\ndatadir={}\nport=3306\nmysqlx_port=33060\nbind-address=127.0.0.1\n",
-        path_argument(basedir),
-        path_argument(data_path)
-    );
+    let config = mysql_config_contents(basedir, data_path, port);
     fs::write(&config_path, config).map_err(io_error(kind, "writing mysql.ini"))?;
 
     let mut initialize = Command::new(&mysqld);
@@ -344,8 +497,7 @@ fn initialize_mysql(
         });
     }
 
-    let (server_port, mysqlx_port) =
-        reserve_tcp_ports().map_err(io_error(kind, "reserving TCP ports"))?;
+    let server_port = reserve_tcp_port().map_err(io_error(kind, "reserving a TCP port"))?;
     let password = generate_password();
 
     let sql_path = data_root.join("mysql-init.sql");
@@ -367,7 +519,6 @@ fn initialize_mysql(
         .arg(format!("--defaults-file={}", path_argument(&config_path)))
         .arg(format!("--init-file={}", path_argument(&sql_path)))
         .arg(format!("--port={server_port}"))
-        .arg(format!("--mysqlx-port={mysqlx_port}"))
         .arg("--console")
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
@@ -446,7 +597,7 @@ fn initialize_mysql(
     let credential = DatabaseCredential {
         username: "root".to_string(),
         password,
-        port: 3306,
+        port,
     };
     store_credential(data_root, kind, &credential)?;
     Ok(credential)
@@ -456,6 +607,7 @@ fn initialize_postgres(
     bin_dir: &Path,
     data_root: &Path,
     data_path: &Path,
+    port: u16,
 ) -> Result<DatabaseCredential, DatabaseError> {
     let kind = DatabaseKind::Postgres;
     let initdb = bin_dir.join("initdb.exe");
@@ -519,7 +671,7 @@ fn initialize_postgres(
     let credential = DatabaseCredential {
         username: "postgres".to_string(),
         password,
-        port: 5432,
+        port,
     };
     store_credential(data_root, kind, &credential)?;
     Ok(credential)
@@ -547,13 +699,11 @@ fn io_error(kind: DatabaseKind, action: &'static str) -> impl FnOnce(io::Error) 
     }
 }
 
-fn reserve_tcp_ports() -> io::Result<(u16, u16)> {
-    let first = TcpListener::bind(("127.0.0.1", 0))?;
-    let second = TcpListener::bind(("127.0.0.1", 0))?;
-    let ports = (first.local_addr()?.port(), second.local_addr()?.port());
-    drop(first);
-    drop(second);
-    Ok(ports)
+fn reserve_tcp_port() -> io::Result<u16> {
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let port = listener.local_addr()?.port();
+    drop(listener);
+    Ok(port)
 }
 
 fn wait_for_child_exit(child: &mut process::Child, timeout: Duration) -> bool {
@@ -663,7 +813,7 @@ fn failure_details(summary: &str, stdout: &[u8], stderr: &[u8]) -> String {
 }
 
 fn output_tail(bytes: &[u8]) -> String {
-    let start = bytes.len().saturating_sub(LOG_TAIL_BYTES);
+    let start = bytes.len().saturating_sub(ERROR_TAIL_BYTES);
     String::from_utf8_lossy(&bytes[start..]).trim().to_string()
 }
 
@@ -774,8 +924,14 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         fs::create_dir_all(root.path().join("mysql").join("mysql")).unwrap();
 
-        let error = initialize_database(DatabaseKind::Mysql, root.path(), "8.4.13.1", root.path())
-            .unwrap_err();
+        let error = initialize_database(
+            DatabaseKind::Mysql,
+            root.path(),
+            "8.4.13.1",
+            root.path(),
+            3306,
+        )
+        .unwrap_err();
         assert!(matches!(
             error,
             DatabaseError::MissingCredential {
@@ -790,8 +946,14 @@ mod tests {
         let stack = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
 
-        let error = initialize_database(DatabaseKind::Mysql, stack.path(), "8.4.13.1", data.path())
-            .unwrap_err();
+        let error = initialize_database(
+            DatabaseKind::Mysql,
+            stack.path(),
+            "8.4.13.1",
+            data.path(),
+            3306,
+        )
+        .unwrap_err();
         assert!(matches!(
             error,
             DatabaseError::MissingComponent {
@@ -801,8 +963,14 @@ mod tests {
         ));
         assert!(!datadir(data.path(), DatabaseKind::Mysql).exists());
 
-        let error = initialize_database(DatabaseKind::Postgres, stack.path(), "18.7", data.path())
-            .unwrap_err();
+        let error = initialize_database(
+            DatabaseKind::Postgres,
+            stack.path(),
+            "18.7",
+            data.path(),
+            5432,
+        )
+        .unwrap_err();
         assert!(matches!(
             error,
             DatabaseError::MissingComponent {
@@ -826,8 +994,14 @@ mod tests {
         fs::create_dir_all(&mysql_data).unwrap();
         fs::write(mysql_data.join("keep.txt"), b"keep").unwrap();
 
-        let error = initialize_database(DatabaseKind::Mysql, stack.path(), "8.4.13.1", data.path())
-            .unwrap_err();
+        let error = initialize_database(
+            DatabaseKind::Mysql,
+            stack.path(),
+            "8.4.13.1",
+            data.path(),
+            3306,
+        )
+        .unwrap_err();
         assert!(matches!(
             error,
             DatabaseError::UninitializedDatadir {
@@ -844,8 +1018,14 @@ mod tests {
         fs::create_dir_all(&postgres_data).unwrap();
         fs::write(postgres_data.join("keep.txt"), b"keep").unwrap();
 
-        let error = initialize_database(DatabaseKind::Postgres, stack.path(), "18.7", data.path())
-            .unwrap_err();
+        let error = initialize_database(
+            DatabaseKind::Postgres,
+            stack.path(),
+            "18.7",
+            data.path(),
+            5432,
+        )
+        .unwrap_err();
         assert!(matches!(
             error,
             DatabaseError::UninitializedDatadir {
@@ -854,5 +1034,222 @@ mod tests {
             }
         ));
         assert_eq!(fs::read(postgres_data.join("keep.txt")).unwrap(), b"keep");
+    }
+
+    fn write_fake_binaries(stack: &Path, kind: DatabaseKind, version: &str) {
+        let bin = component_dir(stack, ComponentKind::from(kind), version).join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let names: &[&str] = match kind {
+            DatabaseKind::Mysql => &["mysqld.exe", "mysqladmin.exe"],
+            DatabaseKind::Postgres => &["postgres.exe", "pg_ctl.exe", "pg_isready.exe"],
+        };
+        for name in names {
+            fs::write(bin.join(name), b"").unwrap();
+        }
+    }
+
+    #[test]
+    fn rewrite_mysql_config_uses_port_and_disables_x_plugin() {
+        let root = tempfile::tempdir().unwrap();
+        let basedir = Path::new(r"C:\stack\mysql\8.4.13.1");
+        let data_path = datadir(root.path(), DatabaseKind::Mysql);
+
+        rewrite_mysql_config(root.path(), basedir, &data_path, 3307).unwrap();
+
+        let contents = fs::read_to_string(mysql_config_path(root.path())).unwrap();
+        assert!(contents.contains("basedir=C:/stack/mysql/8.4.13.1"));
+        assert!(contents.contains("port=3307"));
+        assert!(contents.contains("mysqlx=OFF"));
+        assert!(!contents.contains("mysqlx_port"));
+        assert!(contents.contains("bind-address=127.0.0.1"));
+    }
+
+    #[test]
+    fn mysql_service_spec_contains_port_paths_and_credentials() {
+        let stack = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        write_fake_binaries(stack.path(), DatabaseKind::Mysql, "8.4.13.1");
+        let credential = credential("root", "secret", 3307);
+
+        let spec = service_spec(
+            DatabaseKind::Mysql,
+            "8.4.13.1",
+            stack.path(),
+            data.path(),
+            3307,
+            &credential,
+        )
+        .unwrap();
+
+        let expected_bin =
+            component_dir(stack.path(), ComponentKind::Mysql, "8.4.13.1").join("bin");
+        let expected_defaults = format!(
+            "--defaults-file={}",
+            mysql_config_path(data.path()).display()
+        );
+
+        assert!(spec.executable.ends_with("mysqld.exe"));
+        assert!(spec.args.contains(&expected_defaults));
+        assert!(spec.args.contains(&"--port=3307".to_string()));
+        assert!(spec.args.contains(&"--console".to_string()));
+        assert_eq!(spec.working_dir.as_deref(), Some(expected_bin.as_path()));
+        assert_eq!(
+            spec.log_path,
+            Some(log_path(data.path(), DatabaseKind::Mysql))
+        );
+        assert!(
+            log_path(data.path(), DatabaseKind::Mysql)
+                .parent()
+                .unwrap()
+                .is_dir()
+        );
+
+        let stop = spec.graceful_stop.unwrap();
+        assert!(stop.executable.ends_with("mysqladmin.exe"));
+        assert!(stop.args.contains(&"-P3307".to_string()));
+        assert!(stop.args.contains(&"shutdown".to_string()));
+        assert_eq!(
+            stop.env,
+            vec![("MYSQL_PWD".to_string(), "secret".to_string())]
+        );
+
+        let health = spec.health_check.unwrap();
+        assert!(health.args.contains(&"ping".to_string()));
+        assert_eq!(
+            health.env,
+            vec![("MYSQL_PWD".to_string(), "secret".to_string())]
+        );
+    }
+
+    #[test]
+    fn postgres_service_spec_contains_datadir_and_port() {
+        let stack = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        write_fake_binaries(stack.path(), DatabaseKind::Postgres, "18.7");
+        let credential = credential("postgres", "secret", 5433);
+
+        let spec = service_spec(
+            DatabaseKind::Postgres,
+            "18.7",
+            stack.path(),
+            data.path(),
+            5433,
+            &credential,
+        )
+        .unwrap();
+
+        let data_path = datadir(data.path(), DatabaseKind::Postgres);
+        assert!(spec.executable.ends_with("postgres.exe"));
+        assert!(spec.args.contains(&"-D".to_string()));
+        assert!(
+            spec.args
+                .contains(&data_path.to_string_lossy().into_owned())
+        );
+        assert!(spec.args.contains(&"-p".to_string()));
+        assert!(spec.args.contains(&"5433".to_string()));
+        assert!(spec.args.contains(&"127.0.0.1".to_string()));
+        assert_eq!(
+            spec.log_path,
+            Some(log_path(data.path(), DatabaseKind::Postgres))
+        );
+
+        let stop = spec.graceful_stop.unwrap();
+        assert!(stop.executable.ends_with("pg_ctl.exe"));
+        assert!(stop.args.contains(&"stop".to_string()));
+        assert!(stop.args.contains(&"-m".to_string()));
+        assert!(stop.args.contains(&"fast".to_string()));
+
+        let health = spec.health_check.unwrap();
+        assert!(health.executable.ends_with("pg_isready.exe"));
+        assert!(health.args.contains(&"5433".to_string()));
+    }
+
+    #[test]
+    fn service_spec_requires_component_binaries() {
+        let stack = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let credential = credential("root", "secret", 3306);
+
+        let error = service_spec(
+            DatabaseKind::Mysql,
+            "8.4.13.1",
+            stack.path(),
+            data.path(),
+            3306,
+            &credential,
+        )
+        .unwrap_err();
+
+        assert!(matches!(
+            error,
+            DatabaseError::MissingComponent {
+                kind: DatabaseKind::Mysql,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn tail_log_reads_last_bytes_and_missing_files() {
+        let root = tempfile::tempdir().unwrap();
+        let path = log_path(root.path(), DatabaseKind::Postgres);
+        assert_eq!(tail_log(root.path(), DatabaseKind::Postgres, None), "");
+
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"hello world").unwrap();
+
+        assert_eq!(
+            tail_log(root.path(), DatabaseKind::Postgres, Some(5)),
+            "world"
+        );
+        assert_eq!(
+            tail_log(root.path(), DatabaseKind::Postgres, None),
+            "hello world"
+        );
+
+        let mut bytes = b"ok".to_vec();
+        bytes.push(0xff);
+        bytes.push(b'!');
+        fs::write(&path, &bytes).unwrap();
+        let tail = tail_log(root.path(), DatabaseKind::Postgres, None);
+        assert!(tail.starts_with("ok"));
+        assert!(tail.ends_with('!'));
+
+        fs::write(&path, "a".repeat(LOG_TAIL_BYTES + 100)).unwrap();
+        assert_eq!(
+            tail_log(root.path(), DatabaseKind::Postgres, None).len(),
+            LOG_TAIL_BYTES
+        );
+    }
+
+    #[test]
+    fn detects_ports_in_use() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        assert!(!port_available(port));
+        drop(listener);
+        assert!(port_available(port));
+    }
+
+    #[test]
+    fn database_status_entry_serializes_contract_shape() {
+        let entry = DatabaseStatusEntry {
+            kind: DatabaseKind::Mysql,
+            installed: true,
+            version: Some("8.4.13.1".to_string()),
+            initialized: true,
+            credential: Some(credential("root", "secret", 3306)),
+            port: 3306,
+            status: ServiceStatus::Stopped,
+            pid: None,
+        };
+
+        let json = serde_json::to_string(&entry).unwrap();
+        assert!(json.contains("\"kind\":\"mysql\""));
+        assert!(json.contains("\"initialized\":true"));
+        assert!(json.contains("\"port\":3306"));
+        assert!(json.contains("\"status\":\"stopped\""));
+        assert!(json.contains("\"pid\":null"));
     }
 }
