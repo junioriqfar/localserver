@@ -6,6 +6,78 @@ berubah.
 
 ---
 
+## 2026-12-06 — v0.0.4: Nginx + Apache, auto-release GitHub Actions
+
+### Scope
+
+- Komponen web server ditambahkan ke katalog stack: **Nginx 1.30.8** dan
+  **Apache 2.4.71** (Apache Lounge Win64 VS18).
+- Auto-release GitHub Actions: setiap versi baru di `main` membuat tag
+  `vX.Y.Z` + GitHub Release berisi portable zip, exe, dan `SHA256SUMS.txt`
+  bila release untuk versi itu belum ada.
+
+### Backend
+
+- Entri manifest baru:
+  - Nginx 1.30.8 — `https://nginx.org/download/nginx-1.30.8.zip`,
+    SHA-256 `ccd0c03f…be1151`, ukuran 2.777.586 byte, archive root
+    `nginx-1.30.8`.
+  - Apache 2.4.71 — Apache Lounge
+    `httpd-2.4.71-261112-Win64-VS18.zip`, SHA-256 `44961a92…29e1fc`,
+    ukuran 14.518.924 byte, archive root `Apache24`.
+- Hasil install diverifikasi: `stack/nginx/1.30.8/nginx.exe` dan
+  `stack/apache/2.4.71/bin/httpd.exe`.
+- Test ignored baru `installs_web_servers_from_upstream` mengunduh kedua build
+  nyata dan install. Percobaan pertama gagal karena ambang ukuran exe >100 KB;
+  `httpd.exe` memang hanya 29.696 byte (loader kecil). Ambang dibuat
+  per-komponen; test lulus dalam 33,5 detik.
+- Test normal tetap 53; ignored test menjadi 3 (Adminer, PHP, web server).
+
+### Frontend
+
+- Deskripsi Nginx/Apache ditambahkan di ID/EN.
+- Mock catalog ditambah Apache dan Nginx; test memastikan Nginx 1.30.8 dan
+  Apache 2.4.71 tampil di tab Komponen.
+- Total test frontend tetap 16.
+
+### Auto-release
+
+- Workflow baru `.github/workflows/release.yml`:
+  - Job `check` membaca versi dari `package.json` dan mengecek
+    `gh release view v<versi>`.
+  - Job `release` berjalan hanya jika release belum ada: `npm ci`,
+    `npm run check`, `cargo test`, `tauri build --no-bundle`, lalu packaging
+    portable zip + exe + `SHA256SUMS.txt` dan `gh release create`.
+  - Permission `contents: write`, concurrency `release-main`, dan
+    `workflow_dispatch`.
+- Eksekusi pertama akan membuat release v0.0.4 setelah commit ini di-push.
+
+### Verifikasi (v0.0.4)
+
+| Perintah | Hasil |
+| --- | --- |
+| `npm run check` | Lulus; typecheck + 16/16 test + build |
+| `npm run build` | Lulus; 477,43 kB JS (gzip 143,87 kB), 67,26 kB CSS (gzip 11,52 kB) |
+| `cargo test --workspace` | Lulus; 53 test, 3 ignored |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Lulus |
+| `cargo test -p localserver-core installs_web_servers_from_upstream -- --ignored` | Lulus; Nginx + Apache nyata |
+| `npm run tauri build -- --no-bundle` | Lulus; `localserver.exe` v0.0.4 |
+| Smoke test runtime | Lulus; window "Localserver", single-instance menolak instance kedua |
+| `npm run version:bump` | 0.0.3 → 0.0.4 |
+
+### Git
+
+- Commit fitur v0.0.4 dan push ke
+  `https://github.com/junioriqfar/localserver.git` (`main`).
+- Push memicu workflow Release untuk membuat GitHub Release v0.0.4.
+
+### Berikutnya (0.0.5)
+
+- Tambahkan MySQL/PostgreSQL ke katalog, atau lanjut ke service supervision
+  nyata. Menunggu keputusan pemilik proyek.
+
+---
+
 ## 2026-12-06 — v0.0.3: manifest + install PHP 8.2/8.3/8.4
 
 ### Scope

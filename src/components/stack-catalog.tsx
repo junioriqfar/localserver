@@ -63,6 +63,8 @@ const stackNames: Record<StackComponentKind, string> = {
 
 const stackDescriptions: Partial<Record<StackComponentKind, TranslationKey>> = {
   adminer: "services.adminerDescription",
+  nginx: "services.nginxDescription",
+  apache: "services.apacheDescription",
   php: "services.phpDescription",
 };
 

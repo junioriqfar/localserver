@@ -650,4 +650,43 @@ mod tests {
             assert!(fs::metadata(&php).unwrap().len() > 100_000);
         }
     }
+
+    #[test]
+    #[ignore = "downloads Nginx and Apache Lounge builds; run manually with --ignored"]
+    fn installs_web_servers_from_upstream() {
+        let root = tempfile::tempdir().unwrap();
+        let manifest = crate::download::embedded_manifest().unwrap();
+        let downloader = crate::download::HttpDownloader::new();
+        let cases = [
+            (
+                ComponentKind::Nginx,
+                "1.30.8",
+                "nginx/1.30.8/nginx.exe",
+                1_000_000,
+            ),
+            (
+                ComponentKind::Apache,
+                "2.4.71",
+                "apache/2.4.71/bin/httpd.exe",
+                10_000,
+            ),
+        ];
+
+        for (kind, version, relative, minimum_size) in cases {
+            let catalog = install_component(
+                &manifest,
+                kind,
+                version,
+                root.path(),
+                &downloader,
+                &mut |_| {},
+            )
+            .unwrap();
+
+            assert!(catalog.is_installed(kind, version));
+            let executable = root.path().join(relative);
+            assert!(executable.is_file(), "{relative} is missing");
+            assert!(fs::metadata(&executable).unwrap().len() > minimum_size);
+        }
+    }
 }

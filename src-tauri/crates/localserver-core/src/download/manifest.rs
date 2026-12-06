@@ -327,6 +327,37 @@ mod tests {
         assert_eq!(adminer.size, 588974);
         assert_eq!(adminer.target_file.as_deref(), Some("adminer.php"));
 
+        let nginx = manifest
+            .components
+            .iter()
+            .find(|component| component.kind == ComponentKind::Nginx)
+            .expect("nginx component is embedded");
+        assert_eq!(nginx.version, "1.30.8");
+        assert_eq!(nginx.url, "https://nginx.org/download/nginx-1.30.8.zip");
+        assert_eq!(
+            nginx.sha256,
+            "ccd0c03ff665d4534e6595e455624ededc9eeb11a81a6a128920fcc928be1151"
+        );
+        assert_eq!(nginx.size, 2775867);
+        assert_eq!(nginx.archive_root.as_deref(), Some("nginx-1.30.8"));
+
+        let apache = manifest
+            .components
+            .iter()
+            .find(|component| component.kind == ComponentKind::Apache)
+            .expect("apache component is embedded");
+        assert_eq!(apache.version, "2.4.71");
+        assert_eq!(
+            apache.url,
+            "https://www.apachelounge.com/download/VS18/binaries/httpd-2.4.71-261112-Win64-VS18.zip"
+        );
+        assert_eq!(
+            apache.sha256,
+            "44961a929dff16b767b3adbcea55760a942a00239b2891dc55806be34029e1fc"
+        );
+        assert_eq!(apache.size, 14518924);
+        assert_eq!(apache.archive_root.as_deref(), Some("Apache24"));
+
         let expected_php = [
             (
                 "8.4.28",
@@ -376,6 +407,7 @@ mod tests {
                 .count(),
             3
         );
+        assert_eq!(manifest.components.len(), 6);
         assert!(embed_manifest().contains("\"schemaVersion\": 1"));
     }
 

@@ -1,6 +1,6 @@
 # Localserver — Planning
 
-> Status: **v0.0.3 — install PHP 8.2/8.3/8.4**, 2026-12-06.
+> Status: **v0.0.4 — install Nginx + Apache, auto-release**, 2026-12-06.
 > Dokumen ini adalah sumber kebenaran untuk scope, arsitektur, dan roadmap.
 > Setiap perubahan kode wajib memperbarui bagian terkait dan menambah entri di
 > [`HISTORY.md`](./HISTORY.md).
@@ -206,9 +206,13 @@ Catatan riset:
 - Integrasi 0.0.3: manifest berisi PHP 8.4.28, 8.3.37, dan 8.2.36 (NTS,
   Windows x64, vs17/vs16) dengan URL resmi windows.php.net, SHA-256, dan
   ukuran persis. Install arsip end-to-end ke `stack/php/<versi>/php.exe`.
-- Fondasi komponen arsip (Nginx/Apache/MySQL/PostgreSQL) sudah tersedia:
-  safe path, staging atomik, ekstraksi ZIP dengan proteksi zip-slip,
-  downloader HTTP (rustls) + mock dengan progress callback.
+- Integrasi 0.0.4: Nginx 1.30.8 dan Apache 2.4.71 (Apache Lounge Win64 VS18)
+  ditambahkan dengan archive root masing-masing; hasil install:
+  `stack/nginx/1.30.8/nginx.exe` dan
+  `stack/apache/2.4.71/bin/httpd.exe`.
+- Fondasi komponen arsip MySQL/PostgreSQL sudah tersedia: safe path, staging
+  atomik, ekstraksi ZIP dengan proteksi zip-slip, downloader HTTP (rustls) +
+  mock dengan progress callback.
 - Manifest masih embedded; remote manifest bertanda tangan menyusul.
 
 ### 4.8 Vhost engine
@@ -245,8 +249,8 @@ Menyusul (M1/M2):
 - Sites: tambah site (Select PHP/server), buka browser, dialog konfirmasi
   hapus, indikator PHP/server/SSL.
 - Services: tab Runtime (start/stop per service, filter status, catatan
-  routing Nginx → Apache) dan tab Komponen (katalog stack Adminer + PHP
-  8.2/8.3/8.4, install, progress unduhan).
+  routing Nginx → Apache) dan tab Komponen (katalog stack Adminer, Nginx,
+  Apache, PHP 8.2/8.3/8.4, install, progress unduhan).
 - Databases: kartu MySQL & PostgreSQL, port, data dir, Adminer (soon).
 - Settings: switch tema, Select bahasa, runtime read-only pada prototipe.
 - Palet emerald/teal + netral hangat, ikon lucide, tooltip untuk aksi ikon,
@@ -280,7 +284,8 @@ Menyusul (M1/M2):
 - [x] Integrasi download manager untuk Adminer: embedded manifest, katalog,
       command Tauri, event progress, dan tab Komponen di UI.
 - [x] Manifest + install PHP 8.2.36, 8.3.37, 8.4.28 (NTS, archive, SHA-256).
-- [ ] Tambahkan manifest + install Nginx, Apache, MySQL, PostgreSQL.
+- [x] Manifest + install Nginx 1.30.8 dan Apache 2.4.71 (archive, SHA-256).
+- [ ] Tambahkan manifest + install MySQL dan PostgreSQL.
 - [x] Fondasi process supervisor: process tree, graceful stop, health command,
       status; teruji dengan proses Windows nyata.
 - [ ] Supervisi nyata Nginx + php-cgi per versi.
@@ -302,10 +307,11 @@ Menyusul (M1/M2):
 
 ### M4 — Rilis portable
 
-- [ ] Packaging zip portable + struktur folder bersih.
+- [x] Packaging portable zip + exe dan auto-release GitHub Actions
+      (tag `vX.Y.Z`, artifact zip/exe/`SHA256SUMS.txt`).
 - [ ] Auto-start saat login.
 - [ ] Updater in-app (manifest bertanda tangan, helper luar folder).
-- [ ] Ikon/branding final, dokumentasi pengguna, CI build.
+- [ ] Branding final, dokumentasi pengguna, code signing.
 
 ### v2
 
@@ -324,7 +330,7 @@ Frontend (Vitest + Testing Library, 16 test):
   DropdownMenu, tambah site lewat shadcn Select, dan install Adminer dari tab
   Komponen.
 
-Rust (`cargo test --workspace`, 53 test + 2 ignored):
+Rust (`cargo test --workspace`, 53 test + 3 ignored):
 
 - Core `config` / `domain` — default port/TLD, serialisasi camelCase, daftar
   PHP, normalisasi/validasi nama site, kelengkapan service.
@@ -341,21 +347,25 @@ Rust (`cargo test --workspace`, 53 test + 2 ignored):
 - Test ignored `installs_php_releases_from_upstream` — unduhan nyata PHP
   8.2.36, 8.3.37, 8.4.28 dari windows.php.net, install arsip, dan verifikasi
   `php.exe`; dijalankan manual dan lulus.
+- Test ignored `installs_web_servers_from_upstream` — unduhan nyata Nginx
+  1.30.8 dan Apache 2.4.71, install arsip, serta verifikasi `nginx.exe` dan
+  `httpd.exe`; dijalankan manual dan lulus.
 
-### 6.2 Status verifikasi (2026-12-06, v0.0.3)
+### 6.2 Status verifikasi (2026-12-06, v0.0.4)
 
 | Pemeriksaan | Hasil |
 | --- | --- |
 | `npm run check` | Lulus; typecheck + 16/16 test + build |
-| `npm run build` | Lulus; 476,98 kB JS (gzip 143,76 kB), 67,26 kB CSS (gzip 11,52 kB) |
-| `cargo test --workspace` | Lulus, 53/53 test (2 ignored) |
+| `npm run build` | Lulus; 477,43 kB JS (gzip 143,87 kB), 67,26 kB CSS (gzip 11,52 kB) |
+| `cargo test --workspace` | Lulus, 53/53 test (3 ignored) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Lulus |
 | `cargo build --workspace` | Lulus |
-| `cargo test -p localserver-core -- --ignored` | Lulus; Adminer + 3 build PHP nyata, checksum & install |
-| `npm run tauri build -- --no-bundle` | Lulus; `localserver.exe` v0.0.3 |
+| `cargo test -p localserver-core -- --ignored` | Lulus; Adminer + PHP + Nginx/Apache nyata |
+| `npm run tauri build -- --no-bundle` | Lulus; `localserver.exe` v0.0.4 |
 | Smoke test runtime | Lulus; window "Localserver", single-instance menolak instance kedua |
 | Visual check | Dashboard via Edge headless; tab Komponen memakai design system yang sama dan diuji Vitest |
-| `npm run version:bump` | Berhasil set 0.0.3 di semua manifest |
+| `npm run version:bump` | Berhasil set 0.0.4 di semua manifest |
+| `.github/workflows/release.yml` | Auto-release portable zip + exe + SHA256SUMS; eksekusi pertama saat push v0.0.4 |
 
 **Toolchain C++ (resolved 2026-12-06):** VS Installer menambahkan
 `Microsoft.VisualStudio.Component.VC.Tools.x86.x64` dan
@@ -368,7 +378,8 @@ mengonfirmasi komponen, `excpt.h` dan `lib/x64/msvcrt.lib` tersedia.
 - Integration test generator config Nginx/Apache (snapshot string).
 - Test hosts block dan rollback.
 - Smoke test manual untuk start/stop service nyata dan trust CA.
-- CI: frontend checks; Rust Windows job dengan clippy + test.
+- CI Windows: release workflow menjalankan frontend check, Rust test, build,
+  packaging, dan publikasi GitHub Release.
 
 Perintah:
 
@@ -468,8 +479,8 @@ Riset dilakukan 2026-12-06; verifikasi ulang versi sebelum implementasi.
 3. Apakah installer MSI/NSIS diperlukan di luar portable zip?
 4. Branding final (ikon awal sudah dibuat dari `public/localserver.svg`).
 5. Apakah auto-start memakai plugin Tauri `autostart` atau registry langsung.
-6. Komponen stack berikutnya: Nginx, Apache, MySQL, atau langsung service
-   supervision?
+6. Komponen stack berikutnya: MySQL/PostgreSQL, atau langsung service
+   supervision/web server berjalan?
 
 ## 10. Protokol update dokumen
 
@@ -482,3 +493,6 @@ Setiap perubahan:
 3. Perbarui status milestone/scope di dokumen ini bila relevan.
 4. Catat risiko baru atau referensi teknis baru.
 5. Jangan hapus entri history lama; koreksi dengan entri baru.
+6. Setelah push, workflow `Release` membuat tag `vX.Y.Z` dan GitHub Release
+   (portable zip + exe + `SHA256SUMS.txt`) bila versi tersebut belum punya
+   release. Cek tab Actions bila gagal.

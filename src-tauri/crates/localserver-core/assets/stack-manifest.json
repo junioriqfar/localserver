@@ -10,6 +10,22 @@
       "targetFile": "adminer.php"
     },
     {
+      "kind": "apache",
+      "version": "2.4.71",
+      "url": "https://www.apachelounge.com/download/VS18/binaries/httpd-2.4.71-261112-Win64-VS18.zip",
+      "sha256": "44961a929dff16b767b3adbcea55760a942a00239b2891dc55806be34029e1fc",
+      "size": 14518924,
+      "archiveRoot": "Apache24"
+    },
+    {
+      "kind": "nginx",
+      "version": "1.30.8",
+      "url": "https://nginx.org/download/nginx-1.30.8.zip",
+      "sha256": "ccd0c03ff665d4534e6595e455624ededc9eeb11a81a6a128920fcc928be1151",
+      "size": 2775867,
+      "archiveRoot": "nginx-1.30.8"
+    },
+    {
       "kind": "php",
       "version": "8.4.28",
       "url": "https://windows.php.net/downloads/releases/php-8.4.28-nts-Win32-vs17-x64.zip",
