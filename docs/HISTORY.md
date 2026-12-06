@@ -1,0 +1,244 @@
+# Localserver — History
+
+Catatan kronologis pekerjaan. **Entri terbaru di atas.** Setiap perubahan kode
+wajib menambah entri di sini dan memperbarui `PLANNING.md` bila scope/arsitektur
+berubah.
+
+---
+
+## 2026-12-06 — v0.0.1: shadcn/ui, redesign UI, fondasi M1, rilis awal
+
+### Versioning
+
+- Baseline proyek ditetapkan **0.0.1**. Setiap perubahan berikutnya menaikkan
+  patch: 0.0.2, 0.0.3, dst.
+- Ditambahkan `scripts/bump-version.mjs` dan `npm run version:bump`; skrip
+  menyinkronkan `package.json`, `tauri.conf.json`, Cargo app/core, dan versi
+  mock UI.
+- Identifier aplikasi: `com.localserver.desktop`.
+
+### UI/UX (agent frontend)
+
+- Migrasi seluruh kontrol ke **shadcn/ui** berbasis Radix; native `<select>`
+  di Sites dan Settings diganti shadcn Select; tema/bahasa memakai
+  DropdownMenu; label memakai Label; konfirmasi hapus site memakai Dialog;
+  filter service memakai Tabs; switch tema memakai Switch; aksi ikon memakai
+  Tooltip; sidebar memakai Progress/ScrollArea/Separator.
+- `components.json` (new-york, neutral, CSS variables) dan komponen registry
+  ditambahkan: label, dropdown-menu, tooltip, separator, switch, dialog,
+  progress, scroll-area, tabs.
+- Redesign: palet emerald/teal + netral hangat, tipografi dan spacing lebih
+  konsisten, ikon lucide di navigasi/page header/stat card/service/action,
+  status badge lembut, empty state, hover/focus state, dukungan light/dark.
+- Ikon aplikasi digenerate dari `public/localserver.svg`; aset template
+  Vite/Tauri yang tidak dipakai dihapus.
+- Dua tombol native tersisa (nav sidebar dan baris site dashboard) diubah
+  menjadi shadcn Button.
+- Visual dashboard diperiksa via Edge headless 1280×820.
+
+### Backend Rust (agent backend)
+
+- `src-tauri` menjadi workspace root; core diekstrak ke
+  `src-tauri/crates/localserver-core` (config, domain, storage, download,
+  process) tanpa dependensi Tauri. State/commands/tray tetap di app.
+- Fondasi download: manifest berversi + validasi, SHA-256, safe path,
+  staging install atomik, ekstraksi ZIP dengan proteksi zip-slip, downloader
+  HTTP (ureq) + mock dengan progress callback.
+- Fondasi process supervisor: spec proses, status state machine, spawn
+  process tree via command-group, graceful stop + force kill, health-check
+  command; teruji dengan proses Windows nyata.
+- API command frontend tidak berubah. Start/stop service masih status-only,
+  belum menjalankan Nginx/MySQL/PostgreSQL nyata.
+
+### Verifikasi (v0.0.1)
+
+| Perintah | Hasil |
+| --- | --- |
+| `npm run check` | Lulus; typecheck + 15/15 test + build |
+| `cargo test --workspace` | Lulus; 40/40 test |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Lulus |
+| `cargo build --workspace` | Lulus |
+| `npm run tauri build -- --no-bundle` | Lulus; `localserver.exe` v0.0.1 |
+| Smoke test runtime | Lulus; window "Localserver", single-instance menolak instance kedua |
+| Visual check | Dashboard via Edge headless; layout dan warna sesuai arah desain |
+
+Bundle frontend: 465,13 kB JS (gzip 140,26 kB), 65,89 kB CSS (gzip 11,34 kB).
+
+### Git
+
+- Repo diinisialisasi (`main`), remote
+  `https://github.com/junioriqfar/localserver.git`.
+- Commit awal v0.0.1 dan push ke GitHub.
+
+### Berikutnya (0.0.2)
+
+- Integrasi download manager ke state/commands/UI + manifest versi nyata.
+- Wiring supervisor ke Nginx/php-cgi/MySQL/PostgreSQL, log viewer, health.
+- Setiap perubahan berikutnya wajib naik ke 0.0.2 sesuai kebijakan versioning.
+
+---
+
+## 2026-12-06 — M0 lanjutan: toolchain C++ diperbaiki, Rust test & release build hijau
+
+### Perbaikan toolchain
+
+- Percobaan pertama `setup.exe modify ... --wait` gagal (exit 87) karena opsi
+  `--wait` tidak didukung installer.
+- Percobaan kedua lewat PowerShell `Start-Process -Verb RunAs` exit 1 karena
+  argumen `--installPath` terpotong di spasi (`C:\Program`).
+- Percobaan ketiga berhasil (exit 0) dengan argument line ter-quote:
+  `modify --installPath "C:\Program Files\Microsoft Visual Studio\2022\Enterprise"
+  --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64
+  --add Microsoft.VisualStudio.Component.Windows11SDK.26100 --quiet --norestart`.
+- `vswhere -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64` kini
+  mengembalikan path VS Enterprise.
+  `VC/Tools/MSVC/14.44.35207/include/excpt.h` dan `lib/x64/msvcrt.lib`
+  tersedia.
+
+### Verifikasi Rust
+
+- `cargo test`: **11/11 lulus**, 0 warning.
+- Warning dead-code `www_dir`/`stack_dir` dihilangkan dengan
+  `storage::ensure_layout()` yang membuat `data/`, `www/`, `stack/`, `logs/`,
+  dan `certs/` saat bootstrap.
+- `cargo fmt --check` lulus.
+
+### Release build
+
+- `npm run tauri build -- --no-bundle` lulus.
+- Identifier diganti dari `com.localserver.app` ke
+  `com.localserver.desktop` untuk menghilangkan warning konflik ekstensi
+  bundle macOS; rebuild lulus.
+- Artefak: `src-tauri/target/release/localserver.exe` (4,7 MB).
+
+### Smoke test runtime
+
+- Instance pertama berjalan dengan window title "Localserver".
+- Instance kedua langsung exit; hanya satu proses tersisa (single-instance OK).
+- Folder portable otomatis dibuat di samping exe: `data/`, `www/`, `stack/`,
+  `logs/`, `certs/`.
+- Proses dihentikan setelah verifikasi.
+
+### Status
+
+M0 selesai. Berikutnya M1: download manager, supervisi proses nyata, dan
+refactor `localserver-core`.
+
+---
+
+## 2026-12-06 — M0: Interview, riset, scaffold, test, dokumentasi
+
+### Interview kebutuhan
+
+Empat ronde tanya-jawab dengan pemilik proyek menghasilkan keputusan:
+
+- Windows 10/11 x64 dulu; inti dirancang lintas platform.
+- Tauri v2 + React + Vite + Tailwind + shadcn-style.
+- Prototipe: core services + auto vhost `.test` + SSL lokal.
+- PHP 8.2/8.3/8.4; MySQL + PostgreSQL setara; Nginx + Apache.
+- Nginx memegang 80/443, Apache internal 8080 via reverse proxy.
+- Root CA lokal + auto-trust Windows.
+- Binary diunduh on-demand; full portable zip; update in-app.
+- Adminer untuk MySQL/PostgreSQL.
+- Tray tetap hidup saat jendela ditutup.
+- UI bilingual Indonesia/English; lisensi MIT.
+
+Detail lengkap: [`PLANNING.md`](./PLANNING.md) §2.
+
+### Riset teknis
+
+Agent riset memvalidasi sumber resmi dan arsitektur. Temuan utama:
+
+- PHP Windows: NTS untuk php-cgi/Nginx, TS untuk mod_php; FPM tidak tersedia.
+- MySQL 8.4 LTS ZIP resmi tanpa installer; PostgreSQL via EDB binaries ZIP.
+- Nginx Windows beta/single-worker; Apache Lounge untuk Apache Win64.
+- Updater Tauri hanya MSI/NSIS; portable zip butuh updater kustom.
+- Elevasi: `runas` + named pipe allowlist; hosts via `hostsfile`; CA via
+  `rcgen` + cert store; proses via `command-group`; download via `reqwest`.
+- Hosts Windows tanpa wildcard; Firefox tidak memakai trust store Windows.
+- MySQL/PostgreSQL dapat berjalan bersamaan di port default.
+
+Referensi lengkap: [`PLANNING.md`](./PLANNING.md) §8.
+
+### Toolchain
+
+- `winget install Rustlang.Rustup` berhasil.
+- Terpasang: Rust 1.100.1, Cargo 1.100.1 (x86_64-pc-windows-msvc),
+  rustup 1.29.3.
+- Node 24.19.0, npm 11.17.0, git 2.49.0.
+- Visual Studio Enterprise 2022 17.14.15 terpasang, tetapi **komponen C++
+  desktop tidak lengkap**: tidak ada folder
+  `VC/Tools/MSVC/14.44.35207/include`, hanya lib OneCore. Windows SDK
+  10.0.26100.0 tersedia sebagian (UM libs ada, `msvcrt.lib` tidak ada).
+
+### Scaffold aplikasi
+
+- `create-tauri-app` 4.7.5, template `react-ts`, Tauri 2.
+- Dependensi inti: Tauri 2.13.0, plugin single-instance 2.5.5, plugin opener
+  2.7.3, React 19.3.1, Vite 8.4.1, TypeScript 6.0.3, Tailwind 4.3.5,
+  Vitest 5.1.2, Testing Library, lucide-react.
+- Konfigurasi: alias `@`, Tailwind v4, tema shadcn-style gelap/terang,
+  `single-instance`, tray dengan hide-to-tray, jendela 1200×780.
+
+### UI
+
+- Layout sidebar + topbar + halaman.
+- Halaman: Dashboard, Sites, Services, Databases, Settings.
+- i18n ID/EN dengan interpolasi dan persistensi `localStorage`.
+- Tema terang/gelap dengan persistensi.
+- Mock API fallback saat dijalankan di browser (tanpa Tauri).
+- Form tambah/hapus site, start/stop service, status badge, statistik.
+
+File utama: `src/App.tsx`, `src/components/**`, `src/pages/**`,
+`src/lib/i18n.tsx`, `src/lib/api.ts`, `src/index.css`.
+
+### Backend Rust
+
+- `state.rs`: snapshot aplikasi, site store, service store, persistensi JSON.
+- `commands.rs`: `get_app_snapshot`, `add_site`, `remove_site`,
+  `start_service`, `stop_service`.
+- `domain/site.rs`: validasi/normalisasi nama site, domain, model site.
+- `domain/service.rs`: model service v1 dan default port.
+- `config.rs`: TLD/port default + daftar PHP.
+- `storage.rs`: path portable, load/save JSON.
+- `tray.rs`: menu Open/Quit, klik kiri membuka jendela.
+- `lib.rs`: single instance, tray setup, hide saat close request.
+
+Catatan: start/stop service masih **simulasi status**; belum menjalankan
+proses nyata. Ini target M1.
+
+### Test dan verifikasi
+
+| Perintah | Hasil |
+| --- | --- |
+| `npm run typecheck` | Lulus |
+| `npm run test` | 14 test lulus (3 file) |
+| `npm run build` | Lulus; JS 290.83 kB (gzip 90.22 kB), CSS 25.42 kB |
+| `npm run dev` smoke | HTTP 200 di `127.0.0.1:1420` (tanpa screenshot; browser automation host tidak terhubung) |
+| `cargo fmt --check` | Lulus (semua file Rust ter-parse dan terformat) |
+| `cargo test` | Gagal pada kompilasi `vswhom-sys` |
+
+Detail kegagalan Rust: `excpt.h` tidak ditemukan karena header C++ MSVC tidak
+terpasang. Linker sempat juga gagal `msvcrt.lib`; mengarahkan `LIB` ke lib
+OneCore + UCRT/UM membuat linker lewat, tetapi kompilasi C++ tetap butuh
+header. Keputusan pemilik proyek: **lewati verifikasi Rust dulu**.
+
+Status: kode Rust dan unit test sudah ditulis, belum terkompilasi/terverifikasi
+di mesin ini.
+
+### Dokumentasi dan lisensi
+
+- `docs/PLANNING.md` dibuat: visi, keputusan, scope, arsitektur, milestone,
+  testing, risiko, referensi.
+- `docs/HISTORY.md` dibuat (file ini).
+- `README.md` diperbarui untuk proyek Localserver.
+- `LICENSE` MIT ditambahkan.
+- `.gitignore` ditambah untuk `src-tauri/target` dan folder runtime portable.
+
+### Langkah berikutnya
+
+1. Install workload **Desktop development with C++** (MSVC x64 + Windows SDK),
+   lalu jalankan `cargo test`.
+2. M1: refactor inti ke `localserver-core`, download manager, supervisi proses
+   Nginx/php-cgi/MySQL/PostgreSQL.
+3. Verifikasi `npm run tauri dev` di Windows setelah toolchain beres.
