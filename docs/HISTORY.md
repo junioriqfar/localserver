@@ -6,6 +6,71 @@ berubah.
 
 ---
 
+## 2026-12-06 — v0.0.6: inisialisasi datadir database + kredensial lokal
+
+### Scope
+
+- Setelah binary MySQL/PostgreSQL terpasang, pengguna dapat menginisialisasi
+  datadir dari halaman **Databases**.
+- Password dibuat acak (32 hex) dan disimpan lokal di `data/credentials.json`;
+  UI dapat menampilkan/menyembunyikan password.
+- Layout data: `data/mysql/`, `data/mysql.ini`, `data/postgres/`,
+  `data/credentials.json`.
+
+### Backend
+
+- Modul baru `localserver-core::database`: tipe status/kredensial, deteksi
+  datadir initialized, credential store, generator password `uuid` v4,
+  dan inisialisasi MySQL/PostgreSQL.
+- MySQL:
+  - `mysqld --initialize-insecure` dengan `mysql.ini` portable.
+  - Server sementara di port acak + `--init-file` untuk mengatur password root
+    (localhost dan 127.0.0.1), lalu `mysqladmin shutdown` dengan `MYSQL_PWD`.
+  - Log init disimpan di `data/mysql-init.log`; file SQL sementara selalu
+    dihapus; password tidak pernah masuk command line/error.
+- PostgreSQL:
+  - `initdb -D data/postgres -U postgres -A scram-sha-256 --pwfile=<temp>
+    --encoding=UTF8 --no-locale`; file password sementara dihapus.
+- Datadir yang sudah ada tetapi belum initialized tidak dihapus otomatis;
+  datadir yang dibuat lalu gagal di-init dibersihkan agar bisa retry.
+- Command Tauri: `get_database_status`, async `initialize_database`
+  (`spawn_blocking`, guard `AtomicBool`), didaftarkan di `lib.rs`.
+- Flag MySQL divalidasi manual dengan binary 8.4.13.1 nyata sebelum implementasi.
+
+### Frontend
+
+- Halaman Databases dirombak: status installed/initialized, tombol
+  inisialisasi, indikator proses, error/retry, serta panel kredensial dengan
+  show/hide password, port, dan data dir.
+- Mock mode mendukung alur init dan kredensial untuk pengembangan/test.
+- Test baru: inisialisasi MySQL + reveal password. Total test frontend: 17.
+
+### Verifikasi (v0.0.6)
+
+| Perintah | Hasil |
+| --- | --- |
+| `npm run check` | Lulus; typecheck + 17/17 test + build |
+| `npm run build` | Lulus; 486,75 kB JS (gzip 146,13 kB), 68,65 kB CSS (gzip 11,74 kB) |
+| `cargo test --workspace` | Lulus; 59 test, 4 ignored |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Lulus |
+| `cargo test -p localserver-core installs_databases_from_upstream -- --ignored` | Lulus; install + init MySQL/PostgreSQL nyata (586 detik) |
+| `npm run tauri build -- --no-bundle` | Lulus; `localserver.exe` v0.0.6 |
+| Smoke test runtime | Lulus; window "Localserver", single-instance menolak instance kedua |
+| `npm run version:bump` | 0.0.5 → 0.0.6 |
+
+### Git
+
+- Commit fitur v0.0.6 dan push ke
+  `https://github.com/junioriqfar/localserver.git` (`main`).
+- Push memicu workflow Release untuk membuat GitHub Release v0.0.6.
+
+### Berikutnya (0.0.7)
+
+- Service supervision nyata (start/stop Nginx/Apache/PHP/MySQL/PostgreSQL)
+  dan/atau vhost generator + hosts helper. Menunggu keputusan pemilik proyek.
+
+---
+
 ## 2026-12-06 — v0.0.5: MySQL + PostgreSQL, katalog stack v1 lengkap
 
 ### Scope

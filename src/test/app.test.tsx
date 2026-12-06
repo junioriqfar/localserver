@@ -108,4 +108,38 @@ describe("App", () => {
       await screen.findByText("Adminer berhasil dipasang."),
     ).toBeInTheDocument();
   });
+
+  it("initializes MySQL and reveals the generated local credentials", async () => {
+    const user = userEvent.setup();
+    renderApp();
+
+    await screen.findByRole("heading", { level: 1, name: "Dasbor" });
+    await user.click(screen.getByRole("button", { name: "Database" }));
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Database" }),
+    ).toBeInTheDocument();
+
+    expect(await screen.findByText(/8.4.13.1/)).toBeInTheDocument();
+    expect(screen.getByText(/18.7/)).toBeInTheDocument();
+    expect(screen.getAllByText("Terpasang")).toHaveLength(2);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Inisialisasi data MySQL" }),
+    );
+
+    const password = await screen.findByLabelText("Kata sandi MySQL");
+    expect(password).toHaveAttribute("type", "password");
+    expect(await screen.findByDisplayValue("root")).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "Tampilkan kata sandi MySQL" }),
+    );
+
+    expect(password).toHaveAttribute("type", "text");
+    expect(
+      screen.getByDisplayValue("localserver-mysql-demo"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Terinisialisasi")).toBeInTheDocument();
+  });
 });

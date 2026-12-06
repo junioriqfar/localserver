@@ -5,6 +5,8 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { isValidSiteName, normalizeSiteName, siteDomain } from "@/lib/sites";
 import type {
   AppSnapshot,
+  DatabaseKind,
+  DatabaseStatus,
   NewSiteInput,
   ServiceKind,
   Site,
@@ -22,7 +24,7 @@ function isTauriRuntime(): boolean {
 }
 
 let mockSnapshot: AppSnapshot = {
-  version: "0.0.5",
+  version: "0.0.6",
   dataDir: "data",
   tld: "test",
   httpPort: 80,
@@ -136,6 +138,25 @@ let mockStackCatalog: StackCatalog = {
   ],
 };
 
+let mockDatabaseStatus: DatabaseStatus = {
+  databases: [
+    {
+      kind: "mysql",
+      installed: true,
+      version: "8.4.13.1",
+      initialized: false,
+      credential: null,
+    },
+    {
+      kind: "postgres",
+      installed: true,
+      version: "18.7",
+      initialized: false,
+      credential: null,
+    },
+  ],
+};
+
 function withServiceStatus(
   snapshot: AppSnapshot,
   id: ServiceKind,
@@ -222,6 +243,50 @@ export async function getStackCatalog(): Promise<StackCatalog> {
     return clone(mockStackCatalog);
   }
   return invoke<StackCatalog>("get_stack_catalog");
+}
+
+export async function getDatabaseStatus(): Promise<DatabaseStatus> {
+  if (!isTauriRuntime()) {
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    return clone(mockDatabaseStatus);
+  }
+  return invoke<DatabaseStatus>("get_database_status");
+}
+
+export async function initializeDatabase(
+  kind: DatabaseKind,
+  version: string,
+): Promise<DatabaseStatus> {
+  if (!isTauriRuntime()) {
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    const credential =
+      kind === "mysql"
+        ? {
+            username: "root",
+            password: "localserver-mysql-demo",
+            port: 3306,
+          }
+        : {
+            username: "postgres",
+            password: "localserver-postgres-demo",
+            port: 5432,
+          };
+    mockDatabaseStatus = {
+      ...mockDatabaseStatus,
+      databases: mockDatabaseStatus.databases.map((entry) =>
+        entry.kind === kind
+          ? {
+              ...entry,
+              version: entry.version ?? version,
+              initialized: true,
+              credential,
+            }
+          : entry,
+      ),
+    };
+    return clone(mockDatabaseStatus);
+  }
+  return invoke<DatabaseStatus>("initialize_database", { kind, version });
 }
 
 export async function installStackComponent(

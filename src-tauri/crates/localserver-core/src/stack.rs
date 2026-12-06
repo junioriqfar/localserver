@@ -654,6 +654,8 @@ mod tests {
     #[test]
     #[ignore = "downloads MySQL and PostgreSQL binaries; run manually with --ignored"]
     fn installs_databases_from_upstream() {
+        use crate::database::{self, DatabaseKind};
+
         let root = tempfile::tempdir().unwrap();
         let manifest = crate::download::embedded_manifest().unwrap();
         let downloader = crate::download::HttpDownloader::new();
@@ -688,6 +690,49 @@ mod tests {
             assert!(executable.is_file(), "{relative} is missing");
             assert!(fs::metadata(&executable).unwrap().len() > minimum_size);
         }
+
+        let data_root = tempfile::tempdir().unwrap();
+        let mysql = database::initialize_database(
+            DatabaseKind::Mysql,
+            root.path(),
+            "8.4.13.1",
+            data_root.path(),
+        )
+        .unwrap();
+        assert_eq!(mysql.username, "root");
+        assert_eq!(mysql.port, 3306);
+
+        let postgres = database::initialize_database(
+            DatabaseKind::Postgres,
+            root.path(),
+            "18.7",
+            data_root.path(),
+        )
+        .unwrap();
+        assert_eq!(postgres.username, "postgres");
+        assert_eq!(postgres.port, 5432);
+
+        assert!(database::is_initialized(
+            data_root.path(),
+            DatabaseKind::Mysql
+        ));
+        assert!(database::is_initialized(
+            data_root.path(),
+            DatabaseKind::Postgres
+        ));
+        assert!(data_root.path().join("mysql").join("mysql").is_dir());
+        assert!(
+            data_root
+                .path()
+                .join("postgres")
+                .join("PG_VERSION")
+                .is_file()
+        );
+        assert!(database::credentials_path(data_root.path()).is_file());
+
+        let credentials = database::load_credentials(data_root.path());
+        assert_eq!(credentials.get(DatabaseKind::Mysql), Some(&mysql));
+        assert_eq!(credentials.get(DatabaseKind::Postgres), Some(&postgres));
     }
 
     #[test]

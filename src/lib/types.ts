@@ -65,3 +65,23 @@ export interface StackInstallProgress {
   downloaded: number;
   total: number | null;
 }
+
+export type DatabaseKind = "mysql" | "postgres";
+
+export interface DatabaseCredential {
+  username: string;
+  password: string;
+  port: number;
+}
+
+export interface DatabaseStatusEntry {
+  kind: DatabaseKind;
+  installed: boolean;
+  version: string | null;
+  initialized: boolean;
+  credential: DatabaseCredential | null;
+}
+
+export interface DatabaseStatus {
+  databases: DatabaseStatusEntry[];
+}
