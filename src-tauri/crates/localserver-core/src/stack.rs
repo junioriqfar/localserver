@@ -652,6 +652,45 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "downloads MySQL and PostgreSQL binaries; run manually with --ignored"]
+    fn installs_databases_from_upstream() {
+        let root = tempfile::tempdir().unwrap();
+        let manifest = crate::download::embedded_manifest().unwrap();
+        let downloader = crate::download::HttpDownloader::new();
+        let cases = [
+            (
+                ComponentKind::Mysql,
+                "8.4.13.1",
+                "mysql/8.4.13.1/bin/mysqld.exe",
+                1_000_000,
+            ),
+            (
+                ComponentKind::Postgres,
+                "18.7",
+                "postgres/18.7/bin/postgres.exe",
+                100_000,
+            ),
+        ];
+
+        for (kind, version, relative, minimum_size) in cases {
+            let catalog = install_component(
+                &manifest,
+                kind,
+                version,
+                root.path(),
+                &downloader,
+                &mut |_| {},
+            )
+            .unwrap();
+
+            assert!(catalog.is_installed(kind, version));
+            let executable = root.path().join(relative);
+            assert!(executable.is_file(), "{relative} is missing");
+            assert!(fs::metadata(&executable).unwrap().len() > minimum_size);
+        }
+    }
+
+    #[test]
     #[ignore = "downloads Nginx and Apache Lounge builds; run manually with --ignored"]
     fn installs_web_servers_from_upstream() {
         let root = tempfile::tempdir().unwrap();

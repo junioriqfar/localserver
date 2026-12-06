@@ -65,6 +65,8 @@ const stackDescriptions: Partial<Record<StackComponentKind, TranslationKey>> = {
   adminer: "services.adminerDescription",
   nginx: "services.nginxDescription",
   apache: "services.apacheDescription",
+  mysql: "services.mysqlDescription",
+  postgres: "services.postgresDescription",
   php: "services.phpDescription",
 };
 

@@ -18,6 +18,14 @@
       "archiveRoot": "Apache24"
     },
     {
+      "kind": "mysql",
+      "version": "8.4.13.1",
+      "url": "https://cdn.mysql.com/Downloads/MySQL-8.4/mysql-8.4.13.1-winx64.zip",
+      "sha256": "b96b13299bd0e74deaf543ae77d7aea5dac57bfae24ae30902d8899912a43382",
+      "size": 281355352,
+      "archiveRoot": "mysql-8.4.13.1-winx64"
+    },
+    {
       "kind": "nginx",
       "version": "1.30.8",
       "url": "https://nginx.org/download/nginx-1.30.8.zip",
@@ -45,6 +53,14 @@
       "url": "https://windows.php.net/downloads/releases/php-8.2.36-nts-Win32-vs16-x64.zip",
       "sha256": "0b541b7e9db3c55b9324f3f1f30f084a340657d1b57ca4f7a3acaca6b2e8a799",
       "size": 33785611
+    },
+    {
+      "kind": "postgres",
+      "version": "18.7",
+      "url": "https://get.enterprisedb.com/postgresql/postgresql-18.7-3-windows-x64-binaries.zip",
+      "sha256": "94467cc84fef454fd38706fe22596065bf3deab6e45e3514e8aeae5111db6523",
+      "size": 389502595,
+      "archiveRoot": "pgsql"
     }
   ]
 }

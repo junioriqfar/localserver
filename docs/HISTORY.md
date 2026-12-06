@@ -6,6 +6,68 @@ berubah.
 
 ---
 
+## 2026-12-06 — v0.0.5: MySQL + PostgreSQL, katalog stack v1 lengkap
+
+### Scope
+
+- Dua komponen database ditambahkan ke katalog stack: **MySQL 8.4.13.1** dan
+  **PostgreSQL 18.7**.
+- Katalog v1 kini lengkap: Adminer, Nginx, Apache, PHP 8.2/8.3/8.4, MySQL,
+  PostgreSQL.
+- Inisialisasi datadir dan kontrol service database belum termasuk; menjadi
+  fokus patch berikutnya.
+
+### Backend
+
+- MySQL: ZIP resmi dari CDN MySQL,
+  `https://cdn.mysql.com/Downloads/MySQL-8.4/mysql-8.4.13.1-winx64.zip`,
+  SHA-256 `b96b1329…a43382`, ukuran 281.355.352 byte, archive root
+  `mysql-8.4.13.1-winx64`.
+- PostgreSQL: EDB binaries,
+  `https://get.enterprisedb.com/postgresql/postgresql-18.7-3-windows-x64-binaries.zip`,
+  SHA-256 `94467cc8…db6523`, ukuran 389.502.595 byte, archive root `pgsql`.
+- URL diverifikasi dengan unduhan nyata; isi ZIP diperiksa untuk memastikan
+  `mysqld.exe` dan `postgres.exe` berada di root yang benar.
+- Test ignored baru `installs_databases_from_upstream` mengunduh ~670 MB,
+  install kedua arsip, dan memverifikasi executable. Durasi 782,58 detik;
+  lulus.
+- Test normal tetap 53; total ignored test menjadi 4.
+
+### Frontend
+
+- Deskripsi MySQL/PostgreSQL ditambahkan di ID/EN.
+- Mock catalog kini memuat seluruh 8 komponen; test memastikan MySQL
+  8.4.13.1 dan PostgreSQL 18.7 tampil.
+- Catatan katalog diperbarui: seluruh komponen v1 tersedia, inisialisasi
+  database dan kontrol service menyusul.
+- Total test frontend tetap 16.
+
+### Verifikasi (v0.0.5)
+
+| Perintah | Hasil |
+| --- | --- |
+| `npm run check` | Lulus; typecheck + 16/16 test + build |
+| `npm run build` | Lulus; 477,96 kB JS (gzip 144,03 kB), 67,26 kB CSS (gzip 11,52 kB) |
+| `cargo test --workspace` | Lulus; 53 test, 4 ignored |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Lulus |
+| `cargo test -p localserver-core installs_databases_from_upstream -- --ignored` | Lulus; MySQL + PostgreSQL nyata (782,58 detik) |
+| `npm run tauri build -- --no-bundle` | Lulus; `localserver.exe` v0.0.5 |
+| Smoke test runtime | Lulus; window "Localserver", single-instance menolak instance kedua |
+| `npm run version:bump` | 0.0.4 → 0.0.5 |
+
+### Git
+
+- Commit fitur v0.0.5 dan push ke
+  `https://github.com/junioriqfar/localserver.git` (`main`).
+- Push memicu workflow Release untuk membuat GitHub Release v0.0.5.
+
+### Berikutnya (0.0.6)
+
+- Inisialisasi datadir MySQL/PostgreSQL + provisioning database/user, atau
+  service supervision/vhost generator. Menunggu keputusan pemilik proyek.
+
+---
+
 ## 2026-12-06 — v0.0.4: Nginx + Apache, auto-release GitHub Actions
 
 ### Scope

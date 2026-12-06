@@ -358,6 +358,40 @@ mod tests {
         assert_eq!(apache.size, 14518924);
         assert_eq!(apache.archive_root.as_deref(), Some("Apache24"));
 
+        let mysql = manifest
+            .components
+            .iter()
+            .find(|component| component.kind == ComponentKind::Mysql)
+            .expect("mysql component is embedded");
+        assert_eq!(mysql.version, "8.4.13.1");
+        assert_eq!(
+            mysql.url,
+            "https://cdn.mysql.com/Downloads/MySQL-8.4/mysql-8.4.13.1-winx64.zip"
+        );
+        assert_eq!(
+            mysql.sha256,
+            "b96b13299bd0e74deaf543ae77d7aea5dac57bfae24ae30902d8899912a43382"
+        );
+        assert_eq!(mysql.size, 281355352);
+        assert_eq!(mysql.archive_root.as_deref(), Some("mysql-8.4.13.1-winx64"));
+
+        let postgres = manifest
+            .components
+            .iter()
+            .find(|component| component.kind == ComponentKind::Postgres)
+            .expect("postgres component is embedded");
+        assert_eq!(postgres.version, "18.7");
+        assert_eq!(
+            postgres.url,
+            "https://get.enterprisedb.com/postgresql/postgresql-18.7-3-windows-x64-binaries.zip"
+        );
+        assert_eq!(
+            postgres.sha256,
+            "94467cc84fef454fd38706fe22596065bf3deab6e45e3514e8aeae5111db6523"
+        );
+        assert_eq!(postgres.size, 389502595);
+        assert_eq!(postgres.archive_root.as_deref(), Some("pgsql"));
+
         let expected_php = [
             (
                 "8.4.28",
@@ -407,7 +441,7 @@ mod tests {
                 .count(),
             3
         );
-        assert_eq!(manifest.components.len(), 6);
+        assert_eq!(manifest.components.len(), 8);
         assert!(embed_manifest().contains("\"schemaVersion\": 1"));
     }
 

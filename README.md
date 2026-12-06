@@ -5,12 +5,12 @@ Windows-first, dengan inti yang dirancang agar bisa diport lintas platform.
 
 Repository: <https://github.com/junioriqfar/localserver>
 
-> Status: **prototipe awal v0.0.4**. UI, state management, tray, katalog stack,
-> install Adminer + PHP 8.2/8.3/8.4 + Nginx/Apache, fondasi process, dan
-> auto-release GitHub sudah ada. Sudah lolos typecheck, 16 test frontend, 53
-> test Rust (+3 unduhan nyata), clippy, release build, dan smoke test Windows.
-> Supervisi service nyata, SSL, dan vhost otomatis menyusul sesuai roadmap di
-> [`docs/PLANNING.md`](docs/PLANNING.md).
+> Status: **prototipe awal v0.0.5**. UI, state management, tray, katalog stack
+> v1 lengkap (Adminer, Nginx, Apache, PHP, MySQL, PostgreSQL), fondasi process,
+> dan auto-release GitHub sudah ada. Sudah lolos typecheck, 16 test frontend,
+> 53 test Rust (+4 unduhan nyata), clippy, release build, dan smoke test
+> Windows. Inisialisasi database, supervisi service nyata, SSL, dan vhost
+> otomatis menyusul sesuai roadmap di [`docs/PLANNING.md`](docs/PLANNING.md).
 
 ## Fitur yang sudah ada
 
@@ -21,11 +21,11 @@ Repository: <https://github.com/junioriqfar/localserver>
 - Core Rust terpisah di `src-tauri/crates/localserver-core`: domain, config,
   storage, download manager, process supervisor, dan stack installer.
 - Katalog stack di tab **Services → Komponen**; install Adminer, Nginx,
-  Apache, dan PHP 8.2/8.3/8.4 (NTS) end-to-end dengan download, verifikasi
-  SHA-256, dan progress.
+  Apache, PHP 8.2/8.3/8.4 (NTS), MySQL 8.4, dan PostgreSQL 18 end-to-end
+  dengan download, verifikasi SHA-256, dan progress.
 - State site/service dengan persistensi JSON.
 - System tray, hide-to-tray, single instance.
-- 16 test frontend (Vitest + Testing Library) dan 53 test Rust + 3 test
+- 16 test frontend (Vitest + Testing Library) dan 53 test Rust + 4 test
   unduhan nyata.
 - Mock API sehingga UI bisa dikembangkan lewat browser tanpa Tauri.
 
@@ -40,12 +40,12 @@ Repository: <https://github.com/junioriqfar/localserver>
 
 ## Versioning
 
-Versi saat ini **0.0.4**. Setiap perubahan menaikkan patch: `0.0.5`, `0.0.6`,
+Versi saat ini **0.0.5**. Setiap perubahan menaikkan patch: `0.0.6`, `0.0.7`,
 dan seterusnya.
 
 ```bash
-npm run version:bump          # 0.0.4 -> 0.0.5
-node scripts/bump-version.mjs 0.0.5
+npm run version:bump          # 0.0.5 -> 0.0.6
+node scripts/bump-version.mjs 0.0.6
 ```
 
 Skrip memperbarui `package.json`, `tauri.conf.json`, Cargo app/core, dan versi

@@ -88,6 +88,10 @@ describe("App", () => {
     expect(screen.getByText(/1\.30\.8/)).toBeInTheDocument();
     expect(screen.getByText("Apache")).toBeInTheDocument();
     expect(screen.getByText(/2\.4\.71/)).toBeInTheDocument();
+    expect(screen.getByText("MySQL")).toBeInTheDocument();
+    expect(screen.getByText(/8\.4\.13\.1/)).toBeInTheDocument();
+    expect(screen.getByText("PostgreSQL")).toBeInTheDocument();
+    expect(screen.getByText(/18\.7/)).toBeInTheDocument();
     expect(screen.getAllByText("PHP").length).toBeGreaterThanOrEqual(3);
     expect(screen.getByText(/8\.4\.28/)).toBeInTheDocument();
 
