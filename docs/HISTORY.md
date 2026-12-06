@@ -6,6 +6,77 @@ berubah.
 
 ---
 
+## 2026-12-06 — v0.0.8: provisioning database/user MySQL/PostgreSQL
+
+### Scope
+
+- Pengguna dapat membuat database + user aplikasi dari halaman Databases
+  ketika service database berjalan.
+- User default = nama database (dapat diubah), password acak 32 hex, akses
+  lokal (MySQL: localhost + 127.0.0.1; PostgreSQL: role login).
+- Kredensial aplikasi disimpan terpisah dari kredensial admin di
+  `data/databases.json`.
+
+### Backend
+
+- Core `database`:
+  - Tipe `ProvisionedDatabase` / `DatabaseProvisioning`, store
+    `databases.json`, validasi identifier lowercase, reserved names, dan
+    deteksi duplikat per kind.
+  - Provisioning MySQL via `mysql.exe` (SQL dari file stdin, env `MYSQL_PWD`):
+    create database, create/alter user lokal, grant, flush.
+  - Provisioning PostgreSQL via `psql.exe` (SQL file sementara, env
+    `PGPASSWORD`): create/alter role, create database bila belum ada,
+    owner + grant.
+  - Password tidak diletakkan di command line; file SQL sementara selalu
+    dihapus; error tidak memuat password.
+  - `root` ditambahkan ke reserved names agar provisioning tidak menimpa
+    password admin MySQL.
+- AppState/commands: `get_database_provisioning` dan async `create_database`,
+  memakai guard operasi database dan mewajibkan service berstatus Running.
+- Test ignored diperluas: setelah start MySQL/PostgreSQL, provisioning
+  `app_db` + user, query `SELECT 1` sebagai user baru, lalu stop. Lulus
+  618,87 detik.
+
+### Frontend
+
+- Halaman Databases mendapat seksi provisioning per engine: form database/
+  username, daftar database yang sudah dibuat, password show/hide, port, dan
+  validasi/error.
+- Form dinonaktifkan saat service belum berjalan.
+- Mock mode mendukung provisioning lengkap.
+- Test baru: provisioning PostgreSQL + reveal password. Total test frontend:
+  19.
+
+### Verifikasi (v0.0.8)
+
+| Perintah | Hasil |
+| --- | --- |
+| `npm run check` | Lulus; typecheck + 19/19 test + build (warning chunk >500 kB) |
+| `npm run build` | Lulus; 507,79 kB JS (gzip 150,80 kB), 69,61 kB CSS (gzip 11,89 kB) |
+| `cargo test --workspace` | Lulus; 77 core + 1 app test, 4 ignored |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Lulus |
+| `cargo test -p localserver-core installs_databases_from_upstream -- --ignored` | Lulus; install + init + start + provisioning + akses user + stop (619 detik) |
+| `npm run tauri build -- --no-bundle` | Lulus; `localserver.exe` v0.0.8 |
+| Smoke test runtime | Lulus; window "Localserver", single-instance menolak instance kedua |
+| `npm run version:bump` | 0.0.7 → 0.0.8 |
+
+### Git
+
+- Commit fitur v0.0.8 dan push ke
+  `https://github.com/junioriqfar/localserver.git` (`main`).
+- Push memicu workflow Release untuk membuat GitHub Release v0.0.8.
+
+### Berikutnya (0.0.9)
+
+- Supervisi Nginx/Apache + php-cgi, atau vhost generator + hosts helper.
+- Catatan: provisioning dapat mengubah password user yang sudah ada di server
+  tetapi belum tercatat di store; reserved admin sudah diamankan. Store
+  disimpan setelah SQL berhasil (bukan transaksional).
+- Bundle frontend melewati 500 kB; code-splitting direncanakan.
+
+---
+
 ## 2026-12-06 — v0.0.7: service supervision MySQL/PostgreSQL + port dinamis
 
 ### Scope

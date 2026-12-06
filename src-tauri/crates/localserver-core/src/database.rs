@@ -20,8 +20,20 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const SERVER_START_TIMEOUT: Duration = Duration::from_secs(60);
 const SERVER_STOP_TIMEOUT: Duration = Duration::from_secs(30);
 const ERROR_TAIL_BYTES: usize = 2_000;
+const PROVISION_TIMEOUT: Duration = Duration::from_secs(60);
 pub const LOG_TAIL_BYTES: usize = 64 * 1024;
 pub const SERVICE_STOP_TIMEOUT: Duration = Duration::from_secs(30);
+
+const RESERVED_NAMES: &[&str] = &[
+    "mysql",
+    "information_schema",
+    "performance_schema",
+    "sys",
+    "root",
+    "postgres",
+    "template0",
+    "template1",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -106,6 +118,39 @@ pub struct DatabaseStatus {
     pub databases: Vec<DatabaseStatusEntry>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProvisionedDatabase {
+    pub database: String,
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseProvisioning {
+    #[serde(default)]
+    pub mysql: Vec<ProvisionedDatabase>,
+    #[serde(default)]
+    pub postgres: Vec<ProvisionedDatabase>,
+}
+
+impl DatabaseProvisioning {
+    pub fn get(&self, kind: DatabaseKind) -> &[ProvisionedDatabase] {
+        match kind {
+            DatabaseKind::Mysql => &self.mysql,
+            DatabaseKind::Postgres => &self.postgres,
+        }
+    }
+
+    pub fn push(&mut self, kind: DatabaseKind, entry: ProvisionedDatabase) {
+        match kind {
+            DatabaseKind::Mysql => self.mysql.push(entry),
+            DatabaseKind::Postgres => self.postgres.push(entry),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum DatabaseError {
     Io {
@@ -138,6 +183,20 @@ pub enum DatabaseError {
         details: String,
     },
     CredentialsStore(String),
+    InvalidIdentifier {
+        field: &'static str,
+        value: String,
+        reason: &'static str,
+    },
+    DuplicateProvisioned {
+        kind: DatabaseKind,
+        field: &'static str,
+        value: String,
+    },
+    ProvisioningStore(String),
+    MissingInstall {
+        kind: DatabaseKind,
+    },
 }
 
 impl fmt::Display for DatabaseError {
@@ -190,6 +249,27 @@ impl fmt::Display for DatabaseError {
             Self::CredentialsStore(message) => {
                 write!(formatter, "failed to store database credentials: {message}")
             }
+            Self::InvalidIdentifier {
+                field,
+                value,
+                reason,
+            } => write!(formatter, "invalid {field} \"{value}\": {reason}"),
+            Self::DuplicateProvisioned { kind, field, value } => write!(
+                formatter,
+                "{kind} already has a provisioned {field} named {value}"
+            ),
+            Self::ProvisioningStore(message) => {
+                write!(
+                    formatter,
+                    "failed to store database provisioning: {message}"
+                )
+            }
+            Self::MissingInstall { kind } => {
+                write!(
+                    formatter,
+                    "{kind} is not installed; install it from the stack first"
+                )
+            }
         }
     }
 }
@@ -232,6 +312,87 @@ pub fn save_credentials(
 ) -> Result<(), DatabaseError> {
     storage::save_json(&credentials_path(data_root), credentials)
         .map_err(DatabaseError::CredentialsStore)
+}
+
+pub fn provisioning_path(data_root: &Path) -> PathBuf {
+    data_root.join("databases.json")
+}
+
+pub fn load_provisioning(data_root: &Path) -> DatabaseProvisioning {
+    storage::load_json(&provisioning_path(data_root)).unwrap_or_default()
+}
+
+pub fn save_provisioning(
+    data_root: &Path,
+    provisioning: &DatabaseProvisioning,
+) -> Result<(), DatabaseError> {
+    storage::save_json(&provisioning_path(data_root), provisioning)
+        .map_err(DatabaseError::ProvisioningStore)
+}
+
+pub fn resolve_username(database: &str, username: Option<&str>) -> String {
+    match username {
+        Some(value) if !value.is_empty() => value.to_string(),
+        _ => database.to_string(),
+    }
+}
+
+pub fn validate_identifier(field: &'static str, name: &str) -> Result<(), DatabaseError> {
+    let invalid = |reason: &'static str| DatabaseError::InvalidIdentifier {
+        field,
+        value: name.to_string(),
+        reason,
+    };
+
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > 63 {
+        return Err(invalid("must match [a-z_][a-z0-9_]{0,62}"));
+    }
+
+    let first = bytes[0];
+    if !(first.is_ascii_lowercase() || first == b'_') {
+        return Err(invalid("must match [a-z_][a-z0-9_]{0,62}"));
+    }
+
+    if !bytes[1..]
+        .iter()
+        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'_')
+    {
+        return Err(invalid("must match [a-z_][a-z0-9_]{0,62}"));
+    }
+
+    if RESERVED_NAMES.contains(&name) {
+        return Err(invalid("is reserved"));
+    }
+
+    Ok(())
+}
+
+pub fn ensure_provisioning_available(
+    kind: DatabaseKind,
+    provisioning: &DatabaseProvisioning,
+    database: &str,
+    username: &str,
+) -> Result<(), DatabaseError> {
+    let entries = provisioning.get(kind);
+
+    if entries.iter().any(|entry| entry.database == database) {
+        return Err(DatabaseError::DuplicateProvisioned {
+            kind,
+            field: "database",
+            value: database.to_string(),
+        });
+    }
+
+    if entries.iter().any(|entry| entry.username == username) {
+        return Err(DatabaseError::DuplicateProvisioned {
+            kind,
+            field: "username",
+            value: username.to_string(),
+        });
+    }
+
+    Ok(())
 }
 
 pub fn log_path(data_root: &Path, kind: DatabaseKind) -> PathBuf {
@@ -437,6 +598,302 @@ pub fn initialize_database(
         }
         DatabaseKind::Postgres => initialize_postgres(&bin_dir, data_root, &data_path, port),
     }
+}
+
+pub fn provision_database(
+    kind: DatabaseKind,
+    stack_root: &Path,
+    data_root: &Path,
+    port: u16,
+    admin_credential: &DatabaseCredential,
+    database: &str,
+    username: &str,
+) -> Result<ProvisionedDatabase, DatabaseError> {
+    let version = installed_database_version(stack_root, kind)
+        .ok_or(DatabaseError::MissingInstall { kind })?;
+
+    provision_database_version(
+        kind,
+        stack_root,
+        &version,
+        data_root,
+        port,
+        admin_credential,
+        database,
+        username,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn provision_database_version(
+    kind: DatabaseKind,
+    stack_root: &Path,
+    version: &str,
+    data_root: &Path,
+    port: u16,
+    admin_credential: &DatabaseCredential,
+    database: &str,
+    username: &str,
+) -> Result<ProvisionedDatabase, DatabaseError> {
+    validate_identifier("database", database)?;
+    validate_identifier("username", username)?;
+
+    let bin_dir = component_dir(stack_root, ComponentKind::from(kind), version).join("bin");
+    let password = generate_password();
+    let context = ProvisionContext {
+        kind,
+        bin_dir: &bin_dir,
+        version,
+        data_root,
+        port,
+        admin_password: &admin_credential.password,
+        database,
+        username,
+        password: &password,
+    };
+
+    match kind {
+        DatabaseKind::Mysql => provision_mysql(&context)?,
+        DatabaseKind::Postgres => provision_postgres(&context)?,
+    }
+
+    Ok(ProvisionedDatabase {
+        database: database.to_string(),
+        username: username.to_string(),
+        password,
+    })
+}
+
+fn installed_database_version(stack_root: &Path, kind: DatabaseKind) -> Option<String> {
+    let manifest = crate::download::embedded_manifest().ok()?;
+
+    manifest
+        .components
+        .iter()
+        .find(|component| {
+            component.kind == ComponentKind::from(kind)
+                && crate::stack::is_installed(stack_root, component)
+        })
+        .map(|component| component.version.clone())
+}
+
+struct ProvisionContext<'a> {
+    kind: DatabaseKind,
+    bin_dir: &'a Path,
+    version: &'a str,
+    data_root: &'a Path,
+    port: u16,
+    admin_password: &'a str,
+    database: &'a str,
+    username: &'a str,
+    password: &'a str,
+}
+
+fn provision_mysql(context: &ProvisionContext<'_>) -> Result<(), DatabaseError> {
+    let mysql = context.bin_dir.join("mysql.exe");
+    ensure_binary(&mysql, context.kind, context.version)?;
+    fs::create_dir_all(context.data_root)
+        .map_err(io_error(context.kind, "creating the data directory"))?;
+
+    let sql_path = temp_sql_path(context.data_root, "mysql");
+    let _sql_guard = TempFileGuard {
+        path: sql_path.clone(),
+    };
+    let sql = format!(
+        "CREATE DATABASE IF NOT EXISTS `{database}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER IF NOT EXISTS '{username}'@'localhost' IDENTIFIED BY '{password}';
+ALTER USER '{username}'@'localhost' IDENTIFIED BY '{password}';
+CREATE USER IF NOT EXISTS '{username}'@'127.0.0.1' IDENTIFIED BY '{password}';
+ALTER USER '{username}'@'127.0.0.1' IDENTIFIED BY '{password}';
+GRANT ALL PRIVILEGES ON `{database}`.* TO '{username}'@'localhost';
+GRANT ALL PRIVILEGES ON `{database}`.* TO '{username}'@'127.0.0.1';
+FLUSH PRIVILEGES;
+",
+        database = context.database,
+        username = context.username,
+        password = context.password,
+    );
+    fs::write(&sql_path, sql).map_err(io_error(context.kind, "writing provisioning SQL"))?;
+
+    let stdin =
+        fs::File::open(&sql_path).map_err(io_error(context.kind, "opening provisioning SQL"))?;
+    let mut command = Command::new(&mysql);
+    command
+        .arg("--protocol=tcp")
+        .arg("-h127.0.0.1")
+        .arg(format!("-P{}", context.port))
+        .arg("-uroot")
+        .arg("--default-character-set=utf8mb4")
+        .arg("--batch")
+        .env("MYSQL_PWD", context.admin_password);
+
+    run_provision_command(
+        context,
+        "creating the database and user",
+        &mut command,
+        Stdio::from(stdin),
+    )
+    .map(|_| ())
+}
+
+fn provision_postgres(context: &ProvisionContext<'_>) -> Result<(), DatabaseError> {
+    let psql = context.bin_dir.join("psql.exe");
+    ensure_binary(&psql, context.kind, context.version)?;
+    fs::create_dir_all(context.data_root)
+        .map_err(io_error(context.kind, "creating the data directory"))?;
+
+    let role_path = temp_sql_path(context.data_root, "postgres-role");
+    let _role_guard = TempFileGuard {
+        path: role_path.clone(),
+    };
+    let role_sql = format!(
+        "DO $$ BEGIN
+  IF EXISTS (SELECT FROM pg_roles WHERE rolname = '{username}') THEN
+    ALTER ROLE \"{username}\" WITH LOGIN PASSWORD '{password}';
+  ELSE
+    CREATE ROLE \"{username}\" LOGIN PASSWORD '{password}';
+  END IF;
+END $$;
+",
+        username = context.username,
+        password = context.password,
+    );
+    fs::write(&role_path, role_sql).map_err(io_error(context.kind, "writing role SQL"))?;
+    run_psql_file(context, "creating the database user", &role_path)?;
+
+    let mut check = psql_command(context);
+    check.arg("-t").arg("-A").arg("-c").arg(format!(
+        "SELECT 1 FROM pg_database WHERE datname = '{}'",
+        context.database
+    ));
+    let output = run_provision_command(
+        context,
+        "checking for the database",
+        &mut check,
+        Stdio::null(),
+    )?;
+    let exists = String::from_utf8_lossy(&output.stdout).trim() == "1";
+
+    if !exists {
+        let create_path = temp_sql_path(context.data_root, "postgres-create");
+        let _create_guard = TempFileGuard {
+            path: create_path.clone(),
+        };
+        fs::write(
+            &create_path,
+            format!(
+                "CREATE DATABASE \"{}\";
+",
+                context.database
+            ),
+        )
+        .map_err(io_error(context.kind, "writing database SQL"))?;
+        run_psql_file(context, "creating the database", &create_path)?;
+    }
+
+    let privileges_path = temp_sql_path(context.data_root, "postgres-privileges");
+    let _privileges_guard = TempFileGuard {
+        path: privileges_path.clone(),
+    };
+    fs::write(
+        &privileges_path,
+        format!(
+            "ALTER DATABASE \"{database}\" OWNER TO \"{username}\";
+GRANT ALL PRIVILEGES ON DATABASE \"{database}\" TO \"{username}\";
+",
+            database = context.database,
+            username = context.username,
+        ),
+    )
+    .map_err(io_error(context.kind, "writing privileges SQL"))?;
+    run_psql_file(context, "granting database privileges", &privileges_path)
+}
+
+fn psql_command(context: &ProvisionContext<'_>) -> Command {
+    let mut command = Command::new(context.bin_dir.join("psql.exe"));
+    command
+        .arg("--no-psqlrc")
+        .arg("-h")
+        .arg("127.0.0.1")
+        .arg("-p")
+        .arg(context.port.to_string())
+        .arg("-U")
+        .arg("postgres")
+        .arg("-d")
+        .arg("postgres")
+        .arg("-v")
+        .arg("ON_ERROR_STOP=1")
+        .env("PGPASSWORD", context.admin_password);
+    command
+}
+
+fn run_psql_file(
+    context: &ProvisionContext<'_>,
+    step: &'static str,
+    sql_path: &Path,
+) -> Result<(), DatabaseError> {
+    let mut command = psql_command(context);
+    command.arg("-f").arg(sql_path);
+    run_provision_command(context, step, &mut command, Stdio::null()).map(|_| ())
+}
+
+fn run_provision_command(
+    context: &ProvisionContext<'_>,
+    step: &'static str,
+    command: &mut Command,
+    stdin: Stdio,
+) -> Result<CommandOutput, DatabaseError> {
+    let output =
+        run_with_stdin(command, stdin, PROVISION_TIMEOUT).map_err(|error| match error {
+            ProcessError::Io(source) => DatabaseError::Io {
+                kind: context.kind,
+                action: "running the provisioning client",
+                source,
+            },
+            ProcessError::Timeout { stdout, stderr } => DatabaseError::Timeout {
+                kind: context.kind,
+                step,
+                seconds: PROVISION_TIMEOUT.as_secs(),
+                details: redact_secrets(
+                    failure_details("process did not exit", &stdout, &stderr),
+                    &[context.admin_password, context.password],
+                ),
+            },
+        })?;
+
+    if !output.status.success() {
+        return Err(DatabaseError::CommandFailed {
+            kind: context.kind,
+            step,
+            details: redact_secrets(
+                failure_details(
+                    &format!("process exited with {}", output.status),
+                    &output.stdout,
+                    &output.stderr,
+                ),
+                &[context.admin_password, context.password],
+            ),
+        });
+    }
+
+    Ok(output)
+}
+
+fn temp_sql_path(data_root: &Path, label: &str) -> PathBuf {
+    data_root.join(format!(
+        ".provision-{label}-{}.sql",
+        uuid::Uuid::new_v4().simple()
+    ))
+}
+
+fn redact_secrets(details: String, secrets: &[&str]) -> String {
+    let mut redacted = details;
+    for secret in secrets {
+        if !secret.is_empty() {
+            redacted = redacted.replace(secret, "[redacted]");
+        }
+    }
+    redacted
 }
 
 fn ensure_binary(path: &Path, kind: DatabaseKind, version: &str) -> Result<(), DatabaseError> {
@@ -742,7 +1199,15 @@ fn run_with_timeout(
     command: &mut Command,
     timeout: Duration,
 ) -> Result<CommandOutput, ProcessError> {
-    command.stdin(Stdio::null());
+    run_with_stdin(command, Stdio::null(), timeout)
+}
+
+fn run_with_stdin(
+    command: &mut Command,
+    stdin: Stdio,
+    timeout: Duration,
+) -> Result<CommandOutput, ProcessError> {
+    command.stdin(stdin);
     command.stdout(Stdio::piped());
     command.stderr(Stdio::piped());
 
@@ -917,6 +1382,217 @@ mod tests {
         assert_eq!(password.len(), 32);
         assert!(password.bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert_ne!(password, generate_password());
+    }
+
+    #[test]
+    fn validates_database_and_username_identifiers() {
+        for name in ["app_db", "a", "db123", "_private", "a_b_c"] {
+            assert!(validate_identifier("database", name).is_ok(), "{name}");
+        }
+
+        let longest = "a".repeat(63);
+        assert!(validate_identifier("database", &longest).is_ok());
+
+        for name in [
+            "",
+            "App",
+            "app-db",
+            "1app",
+            "app db",
+            "app.db",
+            &"a".repeat(64),
+        ] {
+            assert!(
+                matches!(
+                    validate_identifier("database", name),
+                    Err(DatabaseError::InvalidIdentifier { .. })
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_reserved_names_for_databases_and_usernames() {
+        for name in RESERVED_NAMES {
+            assert!(matches!(
+                validate_identifier("database", name),
+                Err(DatabaseError::InvalidIdentifier { .. })
+            ));
+            assert!(matches!(
+                validate_identifier("username", name),
+                Err(DatabaseError::InvalidIdentifier { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn provisioning_store_round_trips_with_camel_case_shape() {
+        let root = tempfile::tempdir().unwrap();
+        let mut provisioning = load_provisioning(root.path());
+        assert!(provisioning.mysql.is_empty());
+        assert!(provisioning.postgres.is_empty());
+
+        provisioning.push(
+            DatabaseKind::Mysql,
+            ProvisionedDatabase {
+                database: "app_db".to_string(),
+                username: "app_db".to_string(),
+                password: "mysql-secret".to_string(),
+            },
+        );
+        provisioning.push(
+            DatabaseKind::Postgres,
+            ProvisionedDatabase {
+                database: "app_db".to_string(),
+                username: "app_user".to_string(),
+                password: "postgres-secret".to_string(),
+            },
+        );
+        save_provisioning(root.path(), &provisioning).unwrap();
+
+        let loaded = load_provisioning(root.path());
+        assert_eq!(loaded, provisioning);
+        assert_eq!(loaded.get(DatabaseKind::Mysql).len(), 1);
+        assert_eq!(loaded.get(DatabaseKind::Postgres).len(), 1);
+
+        let raw = fs::read_to_string(provisioning_path(root.path())).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(json["mysql"][0]["database"], "app_db");
+        assert_eq!(json["postgres"][0]["username"], "app_user");
+        assert!(raw.contains(
+            "
+  \"mysql\""
+        ));
+    }
+
+    #[test]
+    fn duplicate_databases_and_usernames_are_rejected_per_kind() {
+        let mut provisioning = DatabaseProvisioning::default();
+        provisioning.push(
+            DatabaseKind::Mysql,
+            ProvisionedDatabase {
+                database: "app_db".to_string(),
+                username: "app_user".to_string(),
+                password: "secret".to_string(),
+            },
+        );
+
+        assert!(matches!(
+            ensure_provisioning_available(DatabaseKind::Mysql, &provisioning, "app_db", "other"),
+            Err(DatabaseError::DuplicateProvisioned {
+                field: "database",
+                ..
+            })
+        ));
+        assert!(matches!(
+            ensure_provisioning_available(
+                DatabaseKind::Mysql,
+                &provisioning,
+                "other_db",
+                "app_user"
+            ),
+            Err(DatabaseError::DuplicateProvisioned {
+                field: "username",
+                ..
+            })
+        ));
+        assert!(
+            ensure_provisioning_available(
+                DatabaseKind::Postgres,
+                &provisioning,
+                "app_db",
+                "app_user"
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn default_username_matches_the_database_name() {
+        assert_eq!(resolve_username("app_db", None), "app_db");
+        assert_eq!(resolve_username("app_db", Some("")), "app_db");
+        assert_eq!(resolve_username("app_db", Some("app_user")), "app_user");
+    }
+
+    #[test]
+    fn provisioning_requires_installed_components_and_client_binaries() {
+        let stack = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let mysql_admin = credential("root", "secret", 3306);
+        let postgres_admin = credential("postgres", "secret", 5432);
+
+        let error = provision_database(
+            DatabaseKind::Mysql,
+            stack.path(),
+            data.path(),
+            3306,
+            &mysql_admin,
+            "app_db",
+            "app_db",
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            DatabaseError::MissingInstall {
+                kind: DatabaseKind::Mysql
+            }
+        ));
+
+        write_fake_binaries(stack.path(), DatabaseKind::Mysql, "8.4.13.1");
+        let error = provision_database(
+            DatabaseKind::Mysql,
+            stack.path(),
+            data.path(),
+            3306,
+            &mysql_admin,
+            "app_db",
+            "app_db",
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            DatabaseError::MissingComponent {
+                kind: DatabaseKind::Mysql,
+                ..
+            }
+        ));
+
+        let error = provision_database(
+            DatabaseKind::Postgres,
+            stack.path(),
+            data.path(),
+            5432,
+            &postgres_admin,
+            "app_db",
+            "app_db",
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            DatabaseError::MissingInstall {
+                kind: DatabaseKind::Postgres
+            }
+        ));
+
+        write_fake_binaries(stack.path(), DatabaseKind::Postgres, "18.7");
+        let error = provision_database(
+            DatabaseKind::Postgres,
+            stack.path(),
+            data.path(),
+            5432,
+            &postgres_admin,
+            "app_db",
+            "app_db",
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            DatabaseError::MissingComponent {
+                kind: DatabaseKind::Postgres,
+                ..
+            }
+        ));
     }
 
     #[test]

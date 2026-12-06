@@ -8,7 +8,8 @@ use serde::Serialize;
 
 use localserver_core::config::{AppConfig, PHP_VERSIONS};
 use localserver_core::database::{
-    self, DatabaseCredential, DatabaseKind, DatabaseStatus, DatabaseStatusEntry,
+    self, DatabaseCredential, DatabaseKind, DatabaseProvisioning, DatabaseStatus,
+    DatabaseStatusEntry,
 };
 use localserver_core::domain::service::{
     ServiceId, ServiceSnapshot, ServiceStatus, default_services,
@@ -44,6 +45,13 @@ pub struct AppState {
     services: Mutex<Vec<ServiceSnapshot>>,
     sites: Mutex<Vec<Site>>,
     databases: Mutex<HashMap<DatabaseKind, Arc<ProcessSupervisor>>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DatabaseRuntime {
+    pub version: String,
+    pub port: u16,
+    pub credential: DatabaseCredential,
 }
 
 impl AppState {
@@ -450,6 +458,79 @@ impl AppState {
 
     pub fn database_log(&self, kind: DatabaseKind, max_bytes: Option<usize>) -> String {
         database::tail_log(&self.data_dir, kind, max_bytes)
+    }
+
+    pub fn database_provisioning(&self) -> DatabaseProvisioning {
+        database::load_provisioning(&self.data_dir)
+    }
+
+    pub fn database_runtime(&self, kind: DatabaseKind) -> Result<DatabaseRuntime, String> {
+        let version = self
+            .installed_version(kind)?
+            .ok_or_else(|| format!("{kind} is not installed"))?;
+        let credential = database::load_credentials(&self.data_dir)
+            .get(kind)
+            .cloned()
+            .ok_or_else(|| format!("{kind} credentials are missing; re-initialize the database"))?;
+        let port = self.database_port(kind);
+
+        let running = {
+            let databases = self
+                .databases
+                .lock()
+                .map_err(|_| "database supervisor store is unavailable")?;
+            databases
+                .get(&kind)
+                .map(|supervisor| matches!(supervisor.state().status, ProcessStatus::Running))
+                .unwrap_or(false)
+        };
+
+        if !running {
+            return Err(format!("{kind} is not running; start the database first"));
+        }
+
+        Ok(DatabaseRuntime {
+            version,
+            port,
+            credential,
+        })
+    }
+
+    pub fn create_database(
+        &self,
+        kind: DatabaseKind,
+        database_name: &str,
+        username: Option<&str>,
+    ) -> Result<DatabaseProvisioning, String> {
+        let username = database::resolve_username(database_name, username);
+
+        database::validate_identifier("database", database_name)
+            .map_err(|error| error.to_string())?;
+        database::validate_identifier("username", &username).map_err(|error| error.to_string())?;
+
+        let runtime = self.database_runtime(kind)?;
+
+        let mut provisioning = database::load_provisioning(&self.data_dir);
+        database::ensure_provisioning_available(kind, &provisioning, database_name, &username)
+            .map_err(|error| error.to_string())?;
+
+        let entry = database::provision_database_version(
+            kind,
+            &storage::stack_dir(),
+            &runtime.version,
+            &self.data_dir,
+            runtime.port,
+            &runtime.credential,
+            database_name,
+            &username,
+        )
+        .map_err(|error| error.to_string())?;
+
+        provisioning.push(kind, entry);
+        database::save_provisioning(&self.data_dir, &provisioning)
+            .map_err(|error| error.to_string())?;
+
+        Ok(provisioning)
     }
 
     fn installed_version(&self, kind: DatabaseKind) -> Result<Option<String>, String> {

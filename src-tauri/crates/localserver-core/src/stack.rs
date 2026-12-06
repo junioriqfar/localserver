@@ -781,8 +781,6 @@ mod tests {
                 .len()
                 > 0
         );
-        mysql_supervisor.stop().unwrap();
-        assert_eq!(mysql_supervisor.state().status, ProcessStatus::Stopped);
 
         let postgres_spec = database::service_spec(
             DatabaseKind::Postgres,
@@ -804,6 +802,96 @@ mod tests {
                 .len()
                 > 0
         );
+
+        let mysql_entry = database::provision_database(
+            DatabaseKind::Mysql,
+            root.path(),
+            data_root.path(),
+            mysql_port,
+            &mysql,
+            "app_db",
+            "app_db",
+        )
+        .unwrap();
+        let postgres_entry = database::provision_database(
+            DatabaseKind::Postgres,
+            root.path(),
+            data_root.path(),
+            postgres_port,
+            &postgres,
+            "app_db",
+            "app_db",
+        )
+        .unwrap();
+
+        let mut provisioning = database::load_provisioning(data_root.path());
+        provisioning.push(DatabaseKind::Mysql, mysql_entry.clone());
+        provisioning.push(DatabaseKind::Postgres, postgres_entry.clone());
+        database::save_provisioning(data_root.path(), &provisioning).unwrap();
+
+        let stored = database::load_provisioning(data_root.path());
+        assert_eq!(stored.get(DatabaseKind::Mysql).len(), 1);
+        assert_eq!(stored.get(DatabaseKind::Postgres).len(), 1);
+        assert_eq!(stored.get(DatabaseKind::Mysql)[0].database, "app_db");
+        assert_eq!(stored.get(DatabaseKind::Mysql)[0].username, "app_db");
+        assert_eq!(stored.get(DatabaseKind::Postgres)[0].database, "app_db");
+        assert_eq!(stored.get(DatabaseKind::Postgres)[0].username, "app_db");
+
+        let mysql_client = root
+            .path()
+            .join("mysql")
+            .join("8.4.13.1")
+            .join("bin")
+            .join("mysql.exe");
+        let output = std::process::Command::new(&mysql_client)
+            .arg("--protocol=tcp")
+            .arg("-h127.0.0.1")
+            .arg(format!("-P{mysql_port}"))
+            .arg("-uapp_db")
+            .arg("--batch")
+            .arg("-e")
+            .arg("SELECT 1")
+            .arg("app_db")
+            .env("MYSQL_PWD", &mysql_entry.password)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "mysql app user could not query app_db: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let psql_client = root
+            .path()
+            .join("postgres")
+            .join("18.7")
+            .join("bin")
+            .join("psql.exe");
+        let output = std::process::Command::new(&psql_client)
+            .arg("--no-psqlrc")
+            .arg("-h")
+            .arg("127.0.0.1")
+            .arg("-p")
+            .arg(postgres_port.to_string())
+            .arg("-U")
+            .arg("app_db")
+            .arg("-d")
+            .arg("app_db")
+            .arg("-v")
+            .arg("ON_ERROR_STOP=1")
+            .arg("-c")
+            .arg("SELECT 1")
+            .env("PGPASSWORD", &postgres_entry.password)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "postgres app user could not query app_db: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        mysql_supervisor.stop().unwrap();
+        assert_eq!(mysql_supervisor.state().status, ProcessStatus::Stopped);
         postgres_supervisor.stop().unwrap();
         assert_eq!(postgres_supervisor.state().status, ProcessStatus::Stopped);
     }

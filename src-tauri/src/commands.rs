@@ -5,7 +5,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::state::{AppSnapshot, AppState};
 use localserver_core::database::{
-    DatabaseKind, DatabaseStatus, initialize_database as initialize_database_core,
+    DatabaseKind, DatabaseProvisioning, DatabaseStatus,
+    initialize_database as initialize_database_core,
 };
 use localserver_core::domain::service::{ServiceId, ServiceStatus};
 use localserver_core::domain::site::NewSiteInput;
@@ -223,4 +224,28 @@ pub fn get_database_log(
     state: State<'_, AppState>,
 ) -> Result<String, String> {
     Ok(state.database_log(kind, max_bytes))
+}
+
+#[tauri::command]
+pub fn get_database_provisioning(
+    state: State<'_, AppState>,
+) -> Result<DatabaseProvisioning, String> {
+    Ok(state.database_provisioning())
+}
+
+#[tauri::command]
+pub async fn create_database(
+    kind: DatabaseKind,
+    database: String,
+    username: Option<String>,
+    app: AppHandle,
+) -> Result<DatabaseProvisioning, String> {
+    let _guard = DatabaseOperationGuard::acquire()?;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AppState>()
+            .create_database(kind, &database, username.as_deref())
+    })
+    .await
+    .map_err(|error| format!("database provisioning task failed: {error}"))?
 }

@@ -6,6 +6,7 @@ import { isValidSiteName, normalizeSiteName, siteDomain } from "@/lib/sites";
 import type {
   AppSnapshot,
   DatabaseKind,
+  DatabaseProvisioning,
   DatabaseStatus,
   DatabaseStatusEntry,
   NewSiteInput,
@@ -25,7 +26,7 @@ function isTauriRuntime(): boolean {
 }
 
 let mockSnapshot: AppSnapshot = {
-  version: "0.0.7",
+  version: "0.0.8",
   dataDir: "data",
   tld: "test",
   httpPort: 80,
@@ -163,6 +164,15 @@ let mockDatabaseStatus: DatabaseStatus = {
     },
   ],
 };
+
+let mockProvisioning: DatabaseProvisioning = {
+  mysql: [],
+  postgres: [],
+};
+
+function validateDatabaseIdentifier(value: string): boolean {
+  return /^[a-z_][a-z0-9_]{0,62}$/.test(value);
+}
 
 function updateMockDatabaseEntry(
   kind: DatabaseKind,
@@ -376,6 +386,60 @@ export async function getDatabaseLog(
     ].join("\n");
   }
   return invoke<string>("get_database_log", { kind, maxBytes });
+}
+
+export async function getDatabaseProvisioning(): Promise<DatabaseProvisioning> {
+  if (!isTauriRuntime()) {
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    return clone(mockProvisioning);
+  }
+  return invoke<DatabaseProvisioning>("get_database_provisioning");
+}
+
+export async function createDatabase(
+  kind: DatabaseKind,
+  database: string,
+  username?: string,
+): Promise<DatabaseProvisioning> {
+  if (!isTauriRuntime()) {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const entry = mockDatabaseStatus.databases.find(
+      (item) => item.kind === kind,
+    );
+    if (entry?.status !== "running") {
+      throw new Error("service_not_running");
+    }
+    if (!validateDatabaseIdentifier(database)) {
+      throw new Error("invalid_database_name");
+    }
+    const resolvedUsername = username || database;
+    if (!validateDatabaseIdentifier(resolvedUsername)) {
+      throw new Error("invalid_username");
+    }
+    if (mockProvisioning[kind].some((item) => item.database === database)) {
+      throw new Error("database_exists");
+    }
+    if (mockProvisioning[kind].some((item) => item.username === resolvedUsername)) {
+      throw new Error("username_exists");
+    }
+    mockProvisioning = {
+      ...mockProvisioning,
+      [kind]: [
+        ...mockProvisioning[kind],
+        {
+          database,
+          username: resolvedUsername,
+          password: `demo-${database}-${kind}`,
+        },
+      ],
+    };
+    return clone(mockProvisioning);
+  }
+  return invoke<DatabaseProvisioning>("create_database", {
+    kind,
+    database,
+    username: username || null,
+  });
 }
 
 export async function installStackComponent(

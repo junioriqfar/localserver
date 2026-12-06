@@ -39,7 +39,9 @@ pub fn run() {
             commands::start_database,
             commands::stop_database,
             commands::update_database_port,
-            commands::get_database_log
+            commands::get_database_log,
+            commands::get_database_provisioning,
+            commands::create_database
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

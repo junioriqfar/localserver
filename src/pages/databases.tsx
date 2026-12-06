@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   CircleAlert,
+  CircleCheck,
   Database,
+  DatabaseZap,
   Eye,
   EyeOff,
   ExternalLink,
@@ -11,11 +13,13 @@ import {
   Network,
   Pencil,
   Play,
+  Plus,
   RefreshCw,
   ScrollText,
   ShieldCheck,
   Square,
   Tag,
+  UserRound,
   type LucideIcon,
 } from "lucide-react";
 
@@ -51,7 +55,9 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import {
+  createDatabase,
   getDatabaseLog,
+  getDatabaseProvisioning,
   getDatabaseStatus,
   initializeDatabase,
   startDatabase,
@@ -62,8 +68,10 @@ import { useI18n, type TranslationKey } from "@/lib/i18n";
 import type {
   AppSnapshot,
   DatabaseKind,
+  DatabaseProvisioning,
   DatabaseStatus,
   DatabaseStatusEntry,
+  ProvisionedDatabase,
   ServiceStatus,
 } from "@/lib/types";
 
@@ -95,6 +103,11 @@ const engines: {
 export function DatabasesPage({ snapshot }: { snapshot: AppSnapshot }) {
   const { t } = useI18n();
   const [status, setStatus] = useState<DatabaseStatus | null>(null);
+  const [provisioning, setProvisioning] = useState<DatabaseProvisioning>({
+    mysql: [],
+    postgres: [],
+  });
+  const [provisioningFailed, setProvisioningFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [initializing, setInitializing] = useState<DatabaseKind | null>(null);
@@ -121,14 +134,22 @@ export function DatabasesPage({ snapshot }: { snapshot: AppSnapshot }) {
   const loadStatus = useCallback(async () => {
     setLoading(true);
     setLoadFailed(false);
-    try {
-      const next = await getDatabaseStatus();
-      setStatus(next);
-    } catch {
+    const [statusResult, provisioningResult] = await Promise.allSettled([
+      getDatabaseStatus(),
+      getDatabaseProvisioning(),
+    ]);
+    if (statusResult.status === "fulfilled") {
+      setStatus(statusResult.value);
+    } else {
       setLoadFailed(true);
-    } finally {
-      setLoading(false);
     }
+    if (provisioningResult.status === "fulfilled") {
+      setProvisioning(provisioningResult.value);
+      setProvisioningFailed(false);
+    } else {
+      setProvisioningFailed(true);
+    }
+    setLoading(false);
   }, []);
 
   useEffect(() => {
@@ -262,6 +283,11 @@ export function DatabasesPage({ snapshot }: { snapshot: AppSnapshot }) {
 
   function togglePassword(kind: DatabaseKind) {
     setVisiblePasswords((current) => ({ ...current, [kind]: !current[kind] }));
+  }
+
+  function handleProvisioningUpdate(next: DatabaseProvisioning) {
+    setProvisioning(next);
+    setProvisioningFailed(false);
   }
 
   const portEngine = engines.find((engine) => engine.id === portTarget);
@@ -709,6 +735,26 @@ export function DatabasesPage({ snapshot }: { snapshot: AppSnapshot }) {
         </div>
       )}
 
+      {status && !loadFailed ? (
+        <div className="mt-4 grid gap-4 lg:grid-cols-2">
+          {engines.map((engine) => {
+            const entry = findEntry(engine.id);
+            return (
+              <ProvisioningCard
+                key={engine.id}
+                kind={engine.id}
+                engineName={t(engine.title)}
+                serviceRunning={entry?.status === "running"}
+                port={entry?.port ?? null}
+                entries={provisioning[engine.id]}
+                loadFailed={provisioningFailed}
+                onCreated={handleProvisioningUpdate}
+              />
+            );
+          })}
+        </div>
+      ) : null}
+
       <p className="mt-4 text-xs text-muted-foreground">
         {t("databases.adminerSoon")}
       </p>
@@ -845,6 +891,352 @@ export function DatabasesPage({ snapshot }: { snapshot: AppSnapshot }) {
         </DialogContent>
       </Dialog>
     </>
+  );
+}
+
+const databaseIdentifierPattern = /^[a-z_][a-z0-9_]{0,62}$/;
+
+function ProvisioningCard({
+  kind,
+  engineName,
+  serviceRunning,
+  port,
+  entries,
+  loadFailed,
+  onCreated,
+}: {
+  kind: DatabaseKind;
+  engineName: string;
+  serviceRunning: boolean;
+  port: number | null;
+  entries: ProvisionedDatabase[];
+  loadFailed: boolean;
+  onCreated: (next: DatabaseProvisioning) => void;
+}) {
+  const { t } = useI18n();
+  const [database, setDatabase] = useState("");
+  const [username, setUsername] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [databaseError, setDatabaseError] = useState<string | null>(null);
+  const [usernameError, setUsernameError] = useState<string | null>(null);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+  const [visiblePasswords, setVisiblePasswords] = useState<
+    Record<string, boolean>
+  >({});
+
+  const databaseId = `provision-${kind}-database`;
+  const usernameId = `provision-${kind}-username`;
+  const accent =
+    kind === "mysql"
+      ? "bg-emerald-500/10 text-emerald-600 ring-emerald-500/15 dark:text-emerald-400"
+      : "bg-teal-500/10 text-teal-600 ring-teal-500/15 dark:text-teal-400";
+
+  async function handleCreate() {
+    if (!serviceRunning || creating) {
+      return;
+    }
+    const nextDatabase = database.trim();
+    const nextUsername = username.trim();
+    let invalid = false;
+
+    if (!databaseIdentifierPattern.test(nextDatabase)) {
+      setDatabaseError(t("databases.provisioningInvalidName"));
+      invalid = true;
+    }
+    if (nextUsername && !databaseIdentifierPattern.test(nextUsername)) {
+      setUsernameError(t("databases.provisioningInvalidName"));
+      invalid = true;
+    }
+    if (!invalid) {
+      if (entries.some((entry) => entry.database === nextDatabase)) {
+        setDatabaseError(t("databases.provisioningDuplicate"));
+        invalid = true;
+      } else if (
+        entries.some(
+          (entry) => entry.username === (nextUsername || nextDatabase),
+        )
+      ) {
+        setUsernameError(t("databases.provisioningUsernameDuplicate"));
+        invalid = true;
+      }
+    }
+    if (invalid) {
+      setSuccess(null);
+      return;
+    }
+
+    setCreating(true);
+    setCreateError(null);
+    setSuccess(null);
+    try {
+      const next = await createDatabase(
+        kind,
+        nextDatabase,
+        nextUsername || undefined,
+      );
+      onCreated(next);
+      setDatabase("");
+      setUsername("");
+      setSuccess(
+        t("databases.provisioningCreated", { database: nextDatabase }),
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      if (/service_not_running|not[ _-]?running/i.test(message)) {
+        setCreateError(t("databases.provisioningServiceNotRunning"));
+      } else if (/duplicate|exists|already/i.test(message)) {
+        if (/username/i.test(message)) {
+          setUsernameError(t("databases.provisioningUsernameDuplicate"));
+        } else {
+          setDatabaseError(t("databases.provisioningDuplicate"));
+        }
+      } else if (/invalid|format|lowercase|name/i.test(message)) {
+        setDatabaseError(t("databases.provisioningInvalidName"));
+      } else {
+        setCreateError(t("databases.provisioningCreateError"));
+      }
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  function togglePassword(databaseName: string) {
+    setVisiblePasswords((current) => ({
+      ...current,
+      [databaseName]: !current[databaseName],
+    }));
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex items-center gap-3">
+          <span
+            className={`flex size-10 items-center justify-center rounded-xl ring-1 ring-inset ${accent}`}
+          >
+            <DatabaseZap className="size-5" />
+          </span>
+          <div>
+            <CardTitle className="text-base">
+              {t("databases.provisioningTitle")}
+            </CardTitle>
+            <CardDescription>
+              {engineName} · {t("databases.provisioningDescription")}
+            </CardDescription>
+          </div>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <form
+          className="space-y-3 rounded-lg border border-border/70 bg-muted/40 p-3.5"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void handleCreate();
+          }}
+        >
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label
+                htmlFor={databaseId}
+                className="text-[11px] text-muted-foreground"
+              >
+                {t("databases.provisioningDatabaseLabel")}
+              </Label>
+              <Input
+                id={databaseId}
+                value={database}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={t("databases.provisioningDatabasePlaceholder")}
+                aria-label={`${t("databases.provisioningDatabaseLabel")} ${engineName}`}
+                aria-invalid={databaseError ? true : undefined}
+                disabled={!serviceRunning || creating}
+                className="h-8 font-mono text-xs"
+                onChange={(event) => {
+                  setDatabase(event.target.value);
+                  setDatabaseError(null);
+                  setSuccess(null);
+                }}
+              />
+              {databaseError ? (
+                <p
+                  role="alert"
+                  className="flex items-start gap-1.5 text-xs text-destructive"
+                >
+                  <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
+                  {databaseError}
+                </p>
+              ) : null}
+            </div>
+            <div className="space-y-1.5">
+              <Label
+                htmlFor={usernameId}
+                className="text-[11px] text-muted-foreground"
+              >
+                {t("databases.provisioningUsernameLabel")}
+              </Label>
+              <Input
+                id={usernameId}
+                value={username}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={t("databases.provisioningUsernamePlaceholder")}
+                aria-label={`${t("databases.provisioningUsernameLabel")} ${engineName}`}
+                aria-invalid={usernameError ? true : undefined}
+                disabled={!serviceRunning || creating}
+                className="h-8 font-mono text-xs"
+                onChange={(event) => {
+                  setUsername(event.target.value);
+                  setUsernameError(null);
+                  setSuccess(null);
+                }}
+              />
+              {usernameError ? (
+                <p
+                  role="alert"
+                  className="flex items-start gap-1.5 text-xs text-destructive"
+                >
+                  <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
+                  {usernameError}
+                </p>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-start gap-1.5 text-[11px] text-muted-foreground">
+              {!serviceRunning ? (
+                <>
+                  <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-warning" />
+                  {t("databases.provisioningServiceNotRunning")}
+                </>
+              ) : null}
+            </span>
+            <Button
+              type="submit"
+              size="sm"
+              disabled={!serviceRunning || creating}
+              aria-label={`${t("databases.provisioningCreate")} ${engineName}`}
+            >
+              {creating ? <Loader2 className="animate-spin" /> : <Plus />}
+              {creating
+                ? t("databases.provisioningCreating")
+                : t("databases.provisioningCreate")}
+            </Button>
+          </div>
+
+          {createError ? (
+            <p
+              role="alert"
+              className="flex items-start gap-1.5 text-xs text-destructive"
+            >
+              <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
+              {createError}
+            </p>
+          ) : null}
+          {success ? (
+            <p
+              role="status"
+              className="flex items-start gap-1.5 text-xs text-emerald-700 dark:text-emerald-400"
+            >
+              <CircleCheck className="mt-0.5 size-3.5 shrink-0" />
+              {success}
+            </p>
+          ) : null}
+          {loadFailed ? (
+            <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
+              <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
+              {t("databases.provisioningLoadError")}
+            </p>
+          ) : null}
+        </form>
+
+        {entries.length === 0 ? (
+          <p className="rounded-lg border border-dashed border-border/80 px-3.5 py-3 text-xs text-muted-foreground">
+            {t("databases.provisioningEmpty")}
+          </p>
+        ) : (
+          <ul className="space-y-2">
+            {entries.map((entry) => {
+              const passwordVisible =
+                visiblePasswords[entry.database] ?? false;
+              return (
+                <li
+                  key={entry.database}
+                  className="rounded-lg border border-border/70 bg-background/40 px-3.5 py-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="flex min-w-0 items-center gap-2">
+                      <Database className="size-3.5 shrink-0 text-muted-foreground/70" />
+                      <span className="truncate font-mono text-sm font-medium">
+                        {entry.database}
+                      </span>
+                    </span>
+                    <Badge variant="outline" className="font-mono">
+                      <Network />
+                      {t("common.port")} {port ?? "-"}
+                    </Badge>
+                  </div>
+                  <div className="mt-2.5 grid gap-2 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <UserRound className="size-3" />
+                        {t("databases.username")}
+                      </span>
+                      <Input
+                        readOnly
+                        value={entry.username}
+                        aria-label={`${t("databases.username")} ${entry.database}`}
+                        className="h-8 font-mono text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <KeyRound className="size-3" />
+                        {t("databases.password")}
+                      </span>
+                      <div className="relative">
+                        <Input
+                          readOnly
+                          type={passwordVisible ? "text" : "password"}
+                          value={entry.password}
+                          aria-label={`${t("databases.password")} ${entry.database}`}
+                          className="h-8 pr-9 font-mono text-xs"
+                        />
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              className="absolute top-1/2 right-1 -translate-y-1/2"
+                              aria-label={`${
+                                passwordVisible
+                                  ? t("databases.hidePassword")
+                                  : t("databases.showPassword")
+                              } ${entry.database}`}
+                              onClick={() => togglePassword(entry.database)}
+                            >
+                              {passwordVisible ? <EyeOff /> : <Eye />}
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            {passwordVisible
+                              ? t("databases.hidePassword")
+                              : t("databases.showPassword")}
+                          </TooltipContent>
+                        </Tooltip>
+                      </div>
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 

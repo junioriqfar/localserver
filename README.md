@@ -5,13 +5,12 @@ Windows-first, dengan inti yang dirancang agar bisa diport lintas platform.
 
 Repository: <https://github.com/junioriqfar/localserver>
 
-> Status: **prototipe awal v0.0.7**. UI, state management, tray, katalog stack
-> v1 lengkap, inisialisasi database + kredensial lokal, serta start/stop
-> MySQL/PostgreSQL dengan port dinamis, health, dan log tail sudah ada. Sudah
-> lolos typecheck, 18 test frontend, 71 core + 1 app test Rust (+4 unduhan
-> nyata), clippy, release build, dan smoke test Windows. Supervisi web stack,
-> SSL, dan vhost otomatis menyusul sesuai roadmap di
-> [`docs/PLANNING.md`](docs/PLANNING.md).
+> Status: **prototipe awal v0.0.8**. UI, state management, tray, katalog stack
+> v1 lengkap, inisialisasi + start/stop MySQL/PostgreSQL, port dinamis, log,
+> dan provisioning database/user sudah ada. Sudah lolos typecheck, 19 test
+> frontend, 77 core + 1 app test Rust (+4 unduhan nyata), clippy, release
+> build, dan smoke test Windows. Supervisi web stack, SSL, dan vhost otomatis
+> menyusul sesuai roadmap di [`docs/PLANNING.md`](docs/PLANNING.md).
 
 ## Fitur yang sudah ada
 
@@ -28,9 +27,11 @@ Repository: <https://github.com/junioriqfar/localserver>
   password acak; kredensial lokal dapat ditampilkan/disembunyikan.
 - Start/stop MySQL/PostgreSQL, health check, PID, log tail, dan port yang bisa
   diubah dengan deteksi bentrok.
+- Provisioning database/user dari UI; user default = nama database, password
+  acak, dan akses lokal. Kredensial aplikasi disimpan di `data/databases.json`.
 - State site/service dengan persistensi JSON.
 - System tray, hide-to-tray, single instance.
-- 18 test frontend (Vitest + Testing Library), 71 core + 1 app test Rust, dan
+- 19 test frontend (Vitest + Testing Library), 77 core + 1 app test Rust, dan
   4 test unduhan nyata.
 - Mock API sehingga UI bisa dikembangkan lewat browser tanpa Tauri.
 
@@ -45,16 +46,17 @@ Repository: <https://github.com/junioriqfar/localserver>
 
 ## Versioning
 
-Versi saat ini **0.0.7**. Setiap perubahan menaikkan patch: `0.0.8`, `0.0.9`,
+Versi saat ini **0.0.8**. Setiap perubahan menaikkan patch: `0.0.9`, `0.0.10`,
 dan seterusnya.
 
 ```bash
-npm run version:bump          # 0.0.7 -> 0.0.8
-node scripts/bump-version.mjs 0.0.8
+npm run version:bump          # 0.0.8 -> 0.0.9
+node scripts/bump-version.mjs 0.0.9
 ```
 
-> Kredensial database disimpan lokal di `data/credentials.json` sebagai
-> plaintext. Jangan bagikan folder portable yang sudah diinisialisasi.
+> Kredensial database (admin dan aplikasi) disimpan lokal di
+> `data/credentials.json` dan `data/databases.json` sebagai plaintext.
+> Jangan bagikan folder portable yang sudah diinisialisasi.
 
 Skrip memperbarui `package.json`, `tauri.conf.json`, Cargo app/core, dan versi
 mock UI. Setelah itu perbarui `docs/PLANNING.md` dan `docs/HISTORY.md`.

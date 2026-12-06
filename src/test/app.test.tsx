@@ -199,4 +199,66 @@ describe("App", () => {
 
     expect((await screen.findAllByText("5433")).length).toBeGreaterThan(0);
   });
+
+  it("provisions a PostgreSQL database and reveals its generated password", async () => {
+    const user = userEvent.setup();
+    renderApp();
+
+    await screen.findByRole("heading", { level: 1, name: "Dasbor" });
+    await user.click(screen.getByRole("button", { name: "Database" }));
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Database" }),
+    ).toBeInTheDocument();
+    expect(
+      (await screen.findAllByText("Database terprovision")).length,
+    ).toBeGreaterThan(0);
+
+    const stopButton = screen.queryByRole("button", {
+      name: "Hentikan layanan PostgreSQL",
+    });
+    if (!stopButton) {
+      const startButton = screen.queryByRole("button", {
+        name: "Mulai layanan PostgreSQL",
+      });
+      if (!startButton) {
+        await user.click(
+          await screen.findByRole("button", {
+            name: "Inisialisasi data PostgreSQL",
+          }),
+        );
+      }
+      await user.click(
+        await screen.findByRole("button", {
+          name: "Mulai layanan PostgreSQL",
+        }),
+      );
+    }
+
+    const databaseInput = await screen.findByLabelText(
+      "Nama database PostgreSQL",
+    );
+    await waitFor(() => expect(databaseInput).toBeEnabled());
+
+    await user.type(databaseInput, "app_db");
+    await user.click(
+      screen.getByRole("button", { name: "Buat database PostgreSQL" }),
+    );
+
+    expect(
+      await screen.findByText("Database app_db berhasil dibuat."),
+    ).toBeInTheDocument();
+    expect(await screen.findByDisplayValue("app_db")).toBeInTheDocument();
+
+    const password = screen.getByLabelText("Kata sandi app_db");
+    expect(password).toHaveAttribute("type", "password");
+    expect(password).toHaveValue("demo-app_db-postgres");
+
+    await user.click(
+      screen.getByRole("button", { name: "Tampilkan kata sandi app_db" }),
+    );
+
+    expect(password).toHaveAttribute("type", "text");
+    expect(password).toHaveValue("demo-app_db-postgres");
+  });
 });

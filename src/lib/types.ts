@@ -88,3 +88,14 @@ export interface DatabaseStatusEntry {
 export interface DatabaseStatus {
   databases: DatabaseStatusEntry[];
 }
+
+export interface ProvisionedDatabase {
+  database: string;
+  username: string;
+  password: string;
+}
+
+export interface DatabaseProvisioning {
+  mysql: ProvisionedDatabase[];
+  postgres: ProvisionedDatabase[];
+}
