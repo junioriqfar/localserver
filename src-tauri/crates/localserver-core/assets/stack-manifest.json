@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "components": [
+    {
+      "kind": "adminer",
+      "version": "6.3.2",
+      "url": "https://github.com/vrana/adminer/releases/download/v6.3.2/adminer-6.3.2.php",
+      "sha256": "ce483970a327d069b1e07e979b1e5fe201f5ba831a6f133b16edb8e404fc8ee3",
+      "size": 588974,
+      "targetFile": "adminer.php"
+    }
+  ]
+}

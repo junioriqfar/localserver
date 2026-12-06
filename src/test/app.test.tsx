@@ -68,4 +68,32 @@ describe("App", () => {
     expect(await screen.findByText("portfolio.test")).toBeInTheDocument();
     expect(screen.getAllByText("PHP 8.2").length).toBeGreaterThan(1);
   });
+
+  it("installs Adminer from the stack components tab", async () => {
+    const user = userEvent.setup();
+    renderApp();
+
+    await screen.findByRole("heading", { level: 1, name: "Dasbor" });
+    await user.click(screen.getByRole("button", { name: "Layanan" }));
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Layanan" }),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "Komponen" }));
+
+    expect(await screen.findByText("Adminer")).toBeInTheDocument();
+    expect(screen.getByText(/6\.3\.2/)).toBeInTheDocument();
+
+    const installButton = await screen.findByRole("button", { name: "Pasang" });
+    await user.click(installButton);
+
+    const installedButton = await screen.findByRole("button", {
+      name: "Terpasang",
+    });
+    expect(installedButton).toBeDisabled();
+    expect(
+      await screen.findByText("Adminer berhasil dipasang."),
+    ).toBeInTheDocument();
+  });
 });

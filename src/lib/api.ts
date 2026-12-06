@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { isValidSiteName, normalizeSiteName, siteDomain } from "@/lib/sites";
@@ -7,6 +8,9 @@ import type {
   NewSiteInput,
   ServiceKind,
   Site,
+  StackCatalog,
+  StackComponentKind,
+  StackInstallProgress,
 } from "@/lib/types";
 
 function clone<T>(value: T): T {
@@ -18,7 +22,7 @@ function isTauriRuntime(): boolean {
 }
 
 let mockSnapshot: AppSnapshot = {
-  version: "0.0.1",
+  version: "0.0.2",
   dataDir: "data",
   tld: "test",
   httpPort: 80,
@@ -75,6 +79,17 @@ let mockSnapshot: AppSnapshot = {
       phpVersion: "8.4",
       webServer: "nginx",
       ssl: true,
+    },
+  ],
+};
+
+let mockStackCatalog: StackCatalog = {
+  components: [
+    {
+      kind: "adminer",
+      version: "6.3.2",
+      size: 588974,
+      installed: false,
     },
   ],
 };
@@ -158,4 +173,43 @@ export async function openSite(url: string): Promise<void> {
     return;
   }
   await openUrl(url);
+}
+
+export async function getStackCatalog(): Promise<StackCatalog> {
+  if (!isTauriRuntime()) {
+    return clone(mockStackCatalog);
+  }
+  return invoke<StackCatalog>("get_stack_catalog");
+}
+
+export async function installStackComponent(
+  kind: StackComponentKind,
+  version: string,
+): Promise<StackCatalog> {
+  if (!isTauriRuntime()) {
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    mockStackCatalog = {
+      ...mockStackCatalog,
+      components: mockStackCatalog.components.map((component) =>
+        component.kind === kind && component.version === version
+          ? { ...component, installed: true }
+          : component,
+      ),
+    };
+    return clone(mockStackCatalog);
+  }
+  return invoke<StackCatalog>("install_stack_component", { kind, version });
+}
+
+export async function onStackInstallProgress(
+  handler: (progress: StackInstallProgress) => void,
+): Promise<() => void> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  const unlisten = await listen<StackInstallProgress>(
+    "stack-install-progress",
+    (event) => handler(event.payload),
+  );
+  return unlisten;
 }

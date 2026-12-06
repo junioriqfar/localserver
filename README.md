@@ -5,11 +5,11 @@ Windows-first, dengan inti yang dirancang agar bisa diport lintas platform.
 
 Repository: <https://github.com/junioriqfar/localserver>
 
-> Status: **prototipe awal v0.0.1**. UI, state management, tray, fondasi
-> download/process, dan test sudah ada. Sudah lolos typecheck, 15 test frontend,
-> 40 test Rust, clippy, release build, dan smoke test Windows. Supervisi service
-> nyata, SSL, dan vhost otomatis menyusul sesuai roadmap di
-> [`docs/PLANNING.md`](docs/PLANNING.md).
+> Status: **prototipe awal v0.0.2**. UI, state management, tray, katalog stack,
+> install Adminer end-to-end, dan fondasi process sudah ada. Sudah lolos
+> typecheck, 16 test frontend, 53 test Rust (+1 unduhan nyata), clippy, release
+> build, dan smoke test Windows. Supervisi service nyata, SSL, dan vhost
+> otomatis menyusul sesuai roadmap di [`docs/PLANNING.md`](docs/PLANNING.md).
 
 ## Fitur yang sudah ada
 
@@ -18,10 +18,13 @@ Repository: <https://github.com/junioriqfar/localserver>
 - Dashboard, Sites, Services, Databases, Settings dengan komponen shadcn
   (Select, DropdownMenu, Dialog, Tooltip, Tabs, Progress, Switch).
 - Core Rust terpisah di `src-tauri/crates/localserver-core`: domain, config,
-  storage, fondasi download manager, dan process supervisor.
+  storage, download manager, process supervisor, dan stack installer.
+- Katalog stack di tab **Services → Komponen**; install Adminer end-to-end
+  dengan download, verifikasi SHA-256, dan progress.
 - State site/service dengan persistensi JSON.
 - System tray, hide-to-tray, single instance.
-- 15 test frontend (Vitest + Testing Library) dan 40 test Rust.
+- 16 test frontend (Vitest + Testing Library) dan 53 test Rust + 1 test
+  unduhan nyata.
 - Mock API sehingga UI bisa dikembangkan lewat browser tanpa Tauri.
 
 ## Rencana v1
@@ -35,11 +38,11 @@ Repository: <https://github.com/junioriqfar/localserver>
 
 ## Versioning
 
-Versi saat ini **0.0.1**. Setiap perubahan menaikkan patch: `0.0.2`, `0.0.3`,
+Versi saat ini **0.0.2**. Setiap perubahan menaikkan patch: `0.0.3`, `0.0.4`,
 dan seterusnya.
 
 ```bash
-npm run version:bump          # 0.0.1 -> 0.0.2
+npm run version:bump          # 0.0.2 -> 0.0.3
 node scripts/bump-version.mjs 0.0.5
 ```
 

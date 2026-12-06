@@ -1,6 +1,6 @@
 # Localserver — Planning
 
-> Status: **v0.0.1 — prototipe awal**, 2026-12-06.
+> Status: **v0.0.2 — katalog stack + install Adminer**, 2026-12-06.
 > Dokumen ini adalah sumber kebenaran untuk scope, arsitektur, dan roadmap.
 > Setiap perubahan kode wajib memperbarui bagian terkait dan menambah entri di
 > [`HISTORY.md`](./HISTORY.md).
@@ -87,8 +87,8 @@ Prinsip:
   `com.localserver.desktop`.
 - **Core:** crate `src-tauri/crates/localserver-core` berisi domain, config,
   storage, download, dan process tanpa dependensi Tauri.
-- **Backend:** Rust stable (edition 2024), `serde`, `serde_json`, `ureq`,
-  `sha2`, `zip`, `command-group`.
+- **Backend:** Rust stable (edition 2024), `serde`, `serde_json`, `ureq`
+  (rustls), `sha2`, `zip`, `command-group`.
 - **Frontend:** React 19, Vite 8, TypeScript 6, Tailwind CSS 4, shadcn/ui
   (Radix), lucide-react.
 - **Testing:** Rust unit tests + Vitest 5 + Testing Library.
@@ -197,10 +197,16 @@ Catatan riset:
   - Adminer: single-file PHP.
 - Binary MySQL tidak dibundel secara default untuk menghindari kewajiban
   redistribusi GPL; diunduh on-demand.
-- Fondasi tersedia di `localserver-core::download`: manifest berversi,
-  verifikasi SHA-256, safe path anti-traversal, staging install atomik,
-  ekstraksi ZIP dengan proteksi zip-slip, downloader HTTP + mock dengan
-  progress callback. Integrasi ke state/UI menyusul.
+- Integrasi 0.0.2: embedded manifest
+  (`localserver-core/assets/stack-manifest.json`) berisi Adminer 6.3.2;
+  katalog + install end-to-end lewat `localserver-core::stack`, command Tauri
+  `get_stack_catalog` / `install_stack_component`, event progres
+  `stack-install-progress`, dan tab Komponen di halaman Services. File
+  terpasang: `stack/adminer/6.3.2/adminer.php`.
+- Fondasi komponen arsip (PHP/Nginx/Apache/MySQL/PostgreSQL) sudah tersedia:
+  safe path, staging atomik, ekstraksi ZIP dengan proteksi zip-slip,
+  downloader HTTP (rustls) + mock dengan progress callback.
+- Manifest masih embedded; remote manifest bertanda tangan menyusul.
 
 ### 4.8 Vhost engine
 
@@ -235,8 +241,9 @@ Menyusul (M1/M2):
   ringkasan environment.
 - Sites: tambah site (Select PHP/server), buka browser, dialog konfirmasi
   hapus, indikator PHP/server/SSL.
-- Services: start/stop per service, filter status via Tabs, catatan routing
-  Nginx → Apache.
+- Services: tab Runtime (start/stop per service, filter status, catatan
+  routing Nginx → Apache) dan tab Komponen (katalog stack, install Adminer,
+  progress unduhan).
 - Databases: kartu MySQL & PostgreSQL, port, data dir, Adminer (soon).
 - Settings: switch tema, Select bahasa, runtime read-only pada prototipe.
 - Palet emerald/teal + netral hangat, ikon lucide, tooltip untuk aksi ikon,
@@ -267,7 +274,9 @@ Menyusul (M1/M2):
 - [x] Fondasi download manager: manifest berversi, SHA-256, safe path,
       staging install, ekstraksi ZIP anti zip-slip, downloader HTTP/mock +
       progress.
-- [ ] Integrasi download manager ke state/commands/UI + manifest versi nyata.
+- [x] Integrasi download manager untuk Adminer: embedded manifest, katalog,
+      command Tauri, event progress, dan tab Komponen di UI.
+- [ ] Tambahkan manifest + install PHP, Nginx, Apache, MySQL, PostgreSQL.
 - [x] Fondasi process supervisor: process tree, graceful stop, health command,
       status; teruji dengan proses Windows nyata.
 - [ ] Supervisi nyata Nginx + php-cgi per versi.
@@ -303,36 +312,43 @@ tunnel.
 
 ### 6.1 Yang sudah ada
 
-Frontend (Vitest + Testing Library, 15 test):
+Frontend (Vitest + Testing Library, 16 test):
 
 - `src/lib/i18n.test.ts` — terjemahan ID/EN + interpolasi.
 - `src/lib/sites.test.ts` — normalisasi/validasi nama site dan domain.
 - `src/test/app.test.tsx` — render dashboard, ganti bahasa lewat
-  DropdownMenu, dan tambah site lewat shadcn Select.
+  DropdownMenu, tambah site lewat shadcn Select, dan install Adminer dari tab
+  Komponen.
 
-Rust (`cargo test --workspace`, 40 test):
+Rust (`cargo test --workspace`, 53 test + 1 ignored):
 
 - Core `config` / `domain` — default port/TLD, serialisasi camelCase, daftar
   PHP, normalisasi/validasi nama site, kelengkapan service.
-- Core `download` — manifest berversi, checksum SHA-256, safe path, staging
-  install, ekstraksi ZIP + zip-slip rejection, downloader HTTP/mock dengan
-  progress.
+- Core `download` — manifest berversi (termasuk `targetFile`), checksum
+  SHA-256, safe path, staging install, ekstraksi ZIP + zip-slip rejection,
+  downloader HTTP/mock dengan progress.
+- Core `stack` — katalog installed-state, install file tunggal, install
+  arsip, idempotensi, error checksum, dan kontrak JSON catalog.
 - Core `process` — state machine supervisor, graceful stop, force kill,
   health check, spawn failure, dan start/stop proses Windows nyata.
+- Test ignored `installs_adminer_from_upstream` — unduhan nyata Adminer dari
+  GitHub + verifikasi checksum + file hasil install; dijalankan manual dan
+  lulus.
 
-### 6.2 Status verifikasi (2026-12-06, v0.0.1)
+### 6.2 Status verifikasi (2026-12-06, v0.0.2)
 
 | Pemeriksaan | Hasil |
 | --- | --- |
-| `npm run check` | Lulus; typecheck + 15/15 test + build |
-| `npm run build` | Lulus; 465 kB JS (gzip 140 kB), 65,9 kB CSS (gzip 11,3 kB) |
-| `cargo test --workspace` | Lulus, 40/40 test |
+| `npm run check` | Lulus; typecheck + 16/16 test + build |
+| `npm run build` | Lulus; 476,53 kB JS (gzip 143,63 kB), 67,26 kB CSS (gzip 11,52 kB) |
+| `cargo test --workspace` | Lulus, 53/53 test (1 ignored) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Lulus |
 | `cargo build --workspace` | Lulus |
-| `npm run tauri build -- --no-bundle` | Lulus; `localserver.exe` v0.0.1 |
+| `cargo test -p localserver-core -- --ignored` | Lulus; download Adminer nyata + checksum |
+| `npm run tauri build -- --no-bundle` | Lulus; `localserver.exe` v0.0.2 |
 | Smoke test runtime | Lulus; window "Localserver", single-instance menolak instance kedua |
-| Visual check | Dashboard 1280×820 via Edge headless; hasil review sesuai arah desain |
-| `npm run version:bump` | Berhasil set 0.0.1 di semua manifest |
+| Visual check | Dashboard via Edge headless; tab Komponen memakai design system yang sama dan diuji Vitest |
+| `npm run version:bump` | Berhasil set 0.0.2 di semua manifest |
 
 **Toolchain C++ (resolved 2026-12-06):** VS Installer menambahkan
 `Microsoft.VisualStudio.Component.VC.Tools.x86.x64` dan
@@ -341,8 +357,7 @@ mengonfirmasi komponen, `excpt.h` dan `lib/x64/msvcrt.lib` tersedia.
 
 ### 6.3 Strategi berikutnya
 
-- Test integrasi orchestrator download: manifest → download → checksum →
-  extract → staging → install dengan fixture lokal.
+- Test integrasi orchestrator untuk komponen arsip besar dengan fixture lokal.
 - Integration test generator config Nginx/Apache (snapshot string).
 - Test hosts block dan rollback.
 - Smoke test manual untuk start/stop service nyata dan trust CA.
@@ -445,7 +460,8 @@ Riset dilakukan 2026-12-06; verifikasi ulang versi sebelum implementasi.
 3. Apakah installer MSI/NSIS diperlukan di luar portable zip?
 4. Branding final (ikon awal sudah dibuat dari `public/localserver.svg`).
 5. Apakah auto-start memakai plugin Tauri `autostart` atau registry langsung.
-6. Prioritas integrasi download manager vs vhost engine untuk 0.0.2.
+6. Komponen stack berikutnya: PHP lebih dulu, Nginx, atau langsung service
+   supervision?
 
 ## 10. Protokol update dokumen
 

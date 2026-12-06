@@ -6,6 +6,72 @@ berubah.
 
 ---
 
+## 2026-12-06 — v0.0.2: katalog stack + install Adminer end-to-end
+
+### Scope
+
+- Fitur pertama 0.0.2: katalog komponen stack + install Adminer melalui
+  download manager. Komponen besar (PHP/Nginx/Apache/MySQL/PostgreSQL)
+  menyusul di patch berikutnya.
+- UI ditempatkan sebagai tab **Komponen** di halaman Services.
+- Manifest embedded di repo; belum ada remote manifest.
+
+### Backend
+
+- `localserver-core/assets/stack-manifest.json` berisi Adminer 6.3.2
+  (URL GitHub release, SHA-256, ukuran 588.974 byte, `targetFile`).
+- Manifest mendukung `targetFile` dengan validasi safe path; ditambahkan
+  `ComponentKind::slug()`, `embed_manifest()`, dan `embedded_manifest()`.
+- Modul baru `localserver-core::stack`: path komponen, deteksi installed,
+  katalog tersortir, install file tunggal, install arsip + `archive_root`,
+  staging `.staging`, verifikasi checksum, idempotensi, dan pembersihan
+  staging.
+- Command Tauri: `get_stack_catalog`, async `install_stack_component`
+  (`spawn_blocking` + `HttpDownloader`), event `stack-install-progress`,
+  dan guard `AtomicBool` agar hanya satu install berjalan.
+- Capability `core:event:default` ditambahkan untuk event listener frontend.
+- Perbaikan TLS: `ureq` dengan fitur `native-tls` gagal saat unduhan nyata
+  (`provider is Rustls but feature is not enabled`). Dependency diubah ke
+  `ureq` dengan fitur `rustls`; unduhan Adminer nyata berhasil.
+
+### Frontend
+
+- Halaman Services kini memiliki tab **Runtime** dan **Komponen** (shadcn
+  Tabs).
+- Panel katalog stack: kartu Adminer, versi, ukuran, badge installed,
+  tombol Install, progress bar, pesan sukses/error, retry, dan catatan
+  komponen berikutnya.
+- API frontend: `getStackCatalog`, `installStackComponent`,
+  `onStackInstallProgress`; mock mode tetap berfungsi.
+- Semua copy baru tersedia di ID/EN.
+- Test baru: membuka Services → Komponen → install Adminer di mock mode.
+- Total test frontend: 16.
+
+### Verifikasi (v0.0.2)
+
+| Perintah | Hasil |
+| --- | --- |
+| `npm run check` | Lulus; typecheck + 16/16 test + build |
+| `npm run build` | Lulus; 476,53 kB JS (gzip 143,63 kB), 67,26 kB CSS (gzip 11,52 kB) |
+| `cargo test --workspace` | Lulus; 53 test, 1 ignored |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Lulus |
+| `cargo test -p localserver-core -- --ignored` | Lulus; download Adminer nyata + checksum + file 588.974 byte |
+| `npm run tauri build -- --no-bundle` | Lulus; `localserver.exe` v0.0.2 |
+| Smoke test runtime | Lulus; window "Localserver", single-instance menolak instance kedua |
+| `npm run version:bump` | 0.0.1 → 0.0.2 |
+
+### Git
+
+- Commit fitur v0.0.2 dan push ke
+  `https://github.com/junioriqfar/localserver.git` (`main`).
+
+### Berikutnya (0.0.3)
+
+- Tambahkan manifest + install PHP/Nginx/Apache/MySQL/PostgreSQL, atau lanjut
+  ke service supervision nyata. Menunggu keputusan pemilik proyek.
+
+---
+
 ## 2026-12-06 — v0.0.1: shadcn/ui, redesign UI, fondasi M1, rilis awal
 
 ### Versioning

@@ -14,7 +14,9 @@ pub use downloader::{
     DownloadProgress, Downloader, HttpDownloader, MockDownloader, download_verified,
 };
 pub use install::{InstallError, install_staged};
-pub use manifest::{ComponentKind, ManifestError, StackComponent, StackManifest};
+pub use manifest::{
+    ComponentKind, ManifestError, StackComponent, StackManifest, embed_manifest, embedded_manifest,
+};
 pub use path::{PathError, safe_join, validate_relative_path};
 
 #[derive(Debug)]

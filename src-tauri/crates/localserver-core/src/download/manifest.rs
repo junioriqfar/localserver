@@ -17,6 +17,19 @@ pub enum ComponentKind {
     Adminer,
 }
 
+impl ComponentKind {
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Php => "php",
+            Self::Nginx => "nginx",
+            Self::Apache => "apache",
+            Self::Mysql => "mysql",
+            Self::Postgres => "postgres",
+            Self::Adminer => "adminer",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StackComponent {
@@ -27,6 +40,8 @@ pub struct StackComponent {
     pub size: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_file: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +101,15 @@ impl StackManifest {
                 })?;
             }
 
+            if let Some(target_file) = &component.target_file {
+                validate_relative_path(Path::new(target_file)).map_err(|error| {
+                    ManifestError::InvalidTargetFile {
+                        component: index,
+                        reason: error.to_string(),
+                    }
+                })?;
+            }
+
             if !seen.insert((component.kind, component.version.clone())) {
                 return Err(ManifestError::DuplicateComponent {
                     kind: component.kind,
@@ -96,6 +120,14 @@ impl StackManifest {
 
         Ok(())
     }
+}
+
+pub fn embed_manifest() -> &'static str {
+    include_str!("../../assets/stack-manifest.json")
+}
+
+pub fn embedded_manifest() -> Result<StackManifest, ManifestError> {
+    StackManifest::from_json(embed_manifest())
 }
 
 fn default_schema_version() -> u32 {
@@ -126,6 +158,10 @@ pub enum ManifestError {
         component: usize,
     },
     InvalidArchiveRoot {
+        component: usize,
+        reason: String,
+    },
+    InvalidTargetFile {
         component: usize,
         reason: String,
     },
@@ -162,6 +198,12 @@ impl fmt::Display for ManifestError {
                 write!(
                     formatter,
                     "component {component} has an invalid archive root: {reason}"
+                )
+            }
+            Self::InvalidTargetFile { component, reason } => {
+                write!(
+                    formatter,
+                    "component {component} has an invalid target file: {reason}"
                 )
             }
             Self::DuplicateComponent { kind, version } => {
@@ -211,7 +253,8 @@ mod tests {
                         "version": "5.4.1",
                         "url": "https://example.test/adminer-5.4.1.php",
                         "sha256": "{ADMINER_SHA256}",
-                        "size": 500
+                        "size": 500,
+                        "targetFile": "adminer.php"
                     }}
                 ]
             }}"#
@@ -230,6 +273,10 @@ mod tests {
         );
         assert_eq!(manifest.components[1].kind, ComponentKind::Adminer);
         assert!(manifest.components[1].archive_root.is_none());
+        assert_eq!(
+            manifest.components[1].target_file.as_deref(),
+            Some("adminer.php")
+        );
     }
 
     #[test]
@@ -238,6 +285,7 @@ mod tests {
         let json = serde_json::to_string(&manifest).unwrap();
         assert!(json.contains("\"schemaVersion\":1"));
         assert!(json.contains("\"archiveRoot\":\"php-8.4.28\""));
+        assert!(json.contains("\"targetFile\":\"adminer.php\""));
     }
 
     #[test]
@@ -247,6 +295,38 @@ mod tests {
             StackManifest::from_json(&json),
             Err(ManifestError::InvalidArchiveRoot { .. })
         ));
+    }
+
+    #[test]
+    fn rejects_target_file_traversal() {
+        let json = valid_json().replace("\"adminer.php\"", "\"../escape.php\"");
+        assert!(matches!(
+            StackManifest::from_json(&json),
+            Err(ManifestError::InvalidTargetFile { .. })
+        ));
+    }
+
+    #[test]
+    fn embedded_manifest_contains_adminer_release() {
+        let manifest = embedded_manifest().unwrap();
+        let adminer = manifest
+            .components
+            .iter()
+            .find(|component| component.kind == ComponentKind::Adminer)
+            .expect("adminer component is embedded");
+
+        assert_eq!(adminer.version, "6.3.2");
+        assert_eq!(
+            adminer.url,
+            "https://github.com/vrana/adminer/releases/download/v6.3.2/adminer-6.3.2.php"
+        );
+        assert_eq!(
+            adminer.sha256,
+            "ce483970a327d069b1e07e979b1e5fe201f5ba831a6f133b16edb8e404fc8ee3"
+        );
+        assert_eq!(adminer.size, 588974);
+        assert_eq!(adminer.target_file.as_deref(), Some("adminer.php"));
+        assert!(embed_manifest().contains("\"schemaVersion\": 1"));
     }
 
     #[test]

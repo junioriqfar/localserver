@@ -39,3 +39,29 @@ export interface NewSiteInput {
   phpVersion: string;
   webServer: WebServer;
 }
+
+export type StackComponentKind =
+  | "php"
+  | "nginx"
+  | "apache"
+  | "mysql"
+  | "postgres"
+  | "adminer";
+
+export interface StackComponentInfo {
+  kind: StackComponentKind;
+  version: string;
+  size: number;
+  installed: boolean;
+}
+
+export interface StackCatalog {
+  components: StackComponentInfo[];
+}
+
+export interface StackInstallProgress {
+  kind: StackComponentKind;
+  version: string;
+  downloaded: number;
+  total: number | null;
+}

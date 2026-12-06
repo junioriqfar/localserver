@@ -31,7 +31,9 @@ pub fn run() {
             commands::add_site,
             commands::remove_site,
             commands::start_service,
-            commands::stop_service
+            commands::stop_service,
+            commands::get_stack_catalog,
+            commands::install_stack_component
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
