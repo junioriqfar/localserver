@@ -99,3 +99,28 @@ export interface DatabaseProvisioning {
   mysql: ProvisionedDatabase[];
   postgres: ProvisionedDatabase[];
 }
+
+export type WebServiceKind = "nginx" | "apache" | "php";
+
+export interface WebServiceInfo {
+  installed: boolean;
+  version: string | null;
+  status: ServiceStatus;
+  pid: number | null;
+  port: number;
+  httpsPort: number | null;
+}
+
+export interface PhpPoolInfo {
+  version: string;
+  installed: boolean;
+  status: ServiceStatus;
+  pid: number | null;
+  port: number;
+}
+
+export interface WebStatus {
+  nginx: WebServiceInfo;
+  apache: WebServiceInfo;
+  php: PhpPoolInfo[];
+}

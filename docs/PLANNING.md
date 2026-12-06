@@ -1,6 +1,6 @@
 # Localserver — Planning
 
-> Status: **v0.0.8 — provisioning database/user MySQL/PostgreSQL**, 2026-12-06.
+> Status: **v0.0.9 — web stack Nginx/Apache/PHP-CGI + port editor**, 2026-12-06.
 > Dokumen ini adalah sumber kebenaran untuk scope, arsitektur, dan roadmap.
 > Setiap perubahan kode wajib memperbarui bagian terkait dan menambah entri di
 > [`HISTORY.md`](./HISTORY.md).
@@ -31,12 +31,12 @@ Prinsip:
 | Kualitas v1 | Prototipe eksplorasi; test minimal namun nyata |
 | PHP | 8.2, 8.3, 8.4; versi dipilih per project |
 | Database | MySQL + PostgreSQL, dukungan setara di v1 |
-| Web server | Nginx + Apache; Nginx di 80/443, Apache internal di 8080 |
+| Web server | Nginx + Apache; Nginx front 8080/8443, Apache internal 8081 (port tinggi, editor UI) |
 | Sumber binary | Unduh on-demand dari sumber resmi/mirror terpercaya |
 | Apache Windows | Apache Lounge (Apache tidak merilis binary Windows resmi) |
 | Vhost | Semua folder di `wwwroot` otomatis menjadi `<nama>.test` |
 | SSL | Root CA lokal sendiri + auto-trust Windows, HTTPS otomatis |
-| Port | Default 80/443, helper elevasi UAC on-demand |
+| Port | Web default 8080/8443/8081 (dapat diubah di UI); 80/443 + helper UAC menyusul |
 | Database admin | Adminer untuk MySQL + PostgreSQL |
 | Lifecycle | Tray app tetap hidup saat jendela ditutup |
 | Distribusi | Full portable zip (app + data + stack satu folder) |
@@ -55,7 +55,9 @@ Prinsip:
 
 - Manajemen versi PHP 8.2/8.3/8.4 per site.
 - MySQL dan PostgreSQL: unduh, start/stop, buat database/user, log.
-- Nginx sebagai reverse proxy 80/443; Apache internal 8080 untuk site Apache.
+- Nginx sebagai front proxy (default 8080/8443; 80/443 + helper UAC
+  menyusul), Apache internal 8081 untuk site Apache.
+- PHP-CGI pool per versi 8.2/8.3/8.4 (port 9003/9002/9001).
 - Auto virtual host `<nama>.test` dari pemindaian `wwwroot`.
 - Edit hosts file dengan helper elevated + flush DNS.
 - Local CA, sertifikat per site, trust ke Windows Root store.
@@ -130,22 +132,22 @@ menulis ke `src-tauri/target/debug/data`, `www`, dan `stack`.
 
 | Komponen | Port default | Catatan |
 | --- | --- | --- |
-| Nginx | 80 / 443 | Satu-satunya pemegang port publik |
-| Apache | 8080 | Internal, di-proxy Nginx untuk site Apache |
-| php-cgi 8.2 | 9002 | Satu pool per versi PHP |
-| php-cgi 8.3 | 9003 | |
+| Nginx | 8080 / 8443 | Front proxy; dapat diubah di UI |
+| Apache | 8081 | Internal, di-proxy Nginx untuk site Apache; dapat diubah |
+| php-cgi 8.2 | 9003 | Satu pool per versi PHP |
+| php-cgi 8.3 | 9002 | |
 | php-cgi 8.4 | 9001 | Default |
-| MySQL | 3306 | Bind `127.0.0.1` |
-| PostgreSQL | 5432 | Bind `127.0.0.1` |
+| MySQL | 3306 | Bind `127.0.0.1`; dapat diubah di UI |
+| PostgreSQL | 5432 | Bind `127.0.0.1`; dapat diubah di UI |
 | Adminer | via PHP | Disajikan sebagai site `.test` |
 
 Alur request:
 
 ```text
 Browser -> <site>.test (hosts)
-        -> Nginx :443 (TLS)
+        -> Nginx :8080/:8443 (TLS menyusul)
            -> site PHP/Nginx -> php-cgi pool sesuai versi PHP site
-           -> site Apache    -> 127.0.0.1:8080 (vhost Apache)
+           -> site Apache    -> 127.0.0.1:8081 (vhost Apache)
                                 -> mod_proxy_fcgi -> php-cgi pool
 ```
 
@@ -159,7 +161,8 @@ Catatan riset:
 
 ### 4.4 Elevasi dan hosts
 
-- Operasi publik (bind 80/443, edit hosts, trust CA) membutuhkan admin.
+- Bind port tinggi (8080/8443/8081) tidak butuh admin; bind 80/443, edit
+  hosts, dan trust CA membutuhkan admin (helper UAC menyusul).
 - Aplikasi utama tetap non-elevated. Helper elevated dijalankan on-demand.
 - IPC helper memakai named pipe dengan ACL user saat ini dan **verb
   allowlist** (mis. `hosts.add`, `hosts.remove`, `ca.trust`, `ca.untrust`),
@@ -177,17 +180,21 @@ Catatan riset:
 
 ### 4.6 Supervisi service
 
-- Fondasi supervisor ada di `localserver-core::process`: `ServiceProcessSpec`,
-  status (`stopped/starting/running/stopping/error`), spawn process tree via
-  `command-group`, graceful stop + force kill, dan health-check command.
-  Sudah diuji termasuk start/stop proses Windows nyata.
-- Wiring ke Nginx, Apache, php-cgi, MySQL, PostgreSQL menyusul.
+- Supervisor di `localserver-core::process`: `ServiceProcessSpec`, status
+  (`stopped/starting/running/stopping/error`), spawn process tree via
+  `command-group`, env command, log redirection, graceful stop + force kill,
+  dan health-check command.
+- MySQL/PostgreSQL: start/stop, health, log, port dinamis, provisioning.
+- Nginx/Apache/PHP-CGI: start/stop, health TCP, log, generated config,
+  PHP-CGI pool per versi PHP, dan port editor di UI.
 - Stop graceful: `nginx -s quit`, `httpd -k shutdown`, `mysqladmin shutdown`,
-  `pg_ctl stop -m fast`.
-- Health check berkala + restart backoff + status `starting/running/error`.
-- Log per service di `logs/` dan ditampilkan di UI.
+  `pg_ctl stop -m fast`; PHP-CGI force-kill setelah timeout singkat.
+- Health check start dengan polling; status `starting/running/error`.
+- Log per service di `logs/` dan ditampilkan lewat dialog di UI.
 - MySQL/PostgreSQL memakai `datadir` terpisah dan port yang dideteksi agar
   tidak bentrok dengan instalasi sistem.
+- Status service disimpan di memori; pemulihan setelah app restart /
+  orphan cleanup belum diimplementasikan.
 
 ### 4.7 Manajemen unduhan
 
@@ -229,7 +236,7 @@ Catatan riset:
 ### 4.8 Vhost engine
 
 - Scan folder level-1 di `www/`; sanitasi nama; buat record site.
-- Generate blok Nginx per site; site Apache mendapat `proxy_pass` ke 8080 dan
+- Generate blok Nginx per site; site Apache mendapat `proxy_pass` ke 8081 dan
   vhost Apache terpisah.
 - Tulis hosts entry, reload Nginx (`nginx -s reload`) dan Apache bila berubah.
 - Konfigurasi dihasilkan dari template Rust, bukan diedit manual.
@@ -239,14 +246,15 @@ Catatan riset:
 
 Saat ini:
 
-- `data/config.json`: `tld`, `httpPort`, `httpsPort`, `mysqlPort`,
-  `postgresPort`.
+- `data/config.json`: `tld`, `httpPort` (8080), `httpsPort` (8443),
+  `apachePort` (8081), `mysqlPort`, `postgresPort`.
 - `data/sites.json`: array site.
 - `data/mysql/` + `data/mysql.ini`: datadir dan konfigurasi MySQL.
 - `data/postgres/`: datadir PostgreSQL.
+- `data/nginx/`, `data/apache/`, `data/php/<versi>/`: generated config web.
 - `data/credentials.json`: kredensial admin acak MySQL/PostgreSQL (plaintext lokal).
 - `data/databases.json`: database/user aplikasi hasil provisioning + password.
-- `data/logs/mysql.log` dan `data/logs/postgres.log`: log service.
+- `data/logs/`: log database, Nginx, Apache, PHP-CGI, access log.
 - `localStorage`: preferensi UI (`language`, `theme`).
 
 Menyusul (M1/M2):
@@ -265,9 +273,9 @@ Menyusul (M1/M2):
   ringkasan environment.
 - Sites: tambah site (Select PHP/server), buka browser, dialog konfirmasi
   hapus, indikator PHP/server/SSL.
-- Services: tab Runtime (start/stop per service, filter status, catatan
-  routing Nginx → Apache) dan tab Komponen (katalog lengkap Adminer, Nginx,
-  Apache, PHP 8.2/8.3/8.4, MySQL, PostgreSQL; install + progress unduhan).
+- Services: tab Web Stack (Nginx/Apache/PHP-CGI: start/stop, status/PID,
+  health, port editor, dialog log) dan tab Komponen (katalog lengkap Adminer,
+  Nginx, Apache, PHP 8.2/8.3/8.4, MySQL, PostgreSQL; install + progress).
 - Databases: status installed/initialized, inisialisasi datadir, kredensial
   lokal (show/hide), start/stop service, health/PID, ubah port dengan deteksi
   bentrok, dialog log tail, provisioning database/user + kredensial aplikasi,
@@ -294,7 +302,7 @@ Menyusul (M1/M2):
 - [x] Versioning 0.0.1 + skrip `npm run version:bump`.
 - [x] Dokumentasi planning/history.
 
-### M1 — Service nyata + unduhan
+### M1 — Service nyata + unduhan (selesai 2026-12-06)
 
 - [x] Refactor inti domain ke crate `localserver-core` agar bisa dites tanpa
       dependensi Tauri.
@@ -307,13 +315,13 @@ Menyusul (M1/M2):
 - [x] Manifest + install Nginx 1.30.8 dan Apache 2.4.71 (archive, SHA-256).
 - [x] Manifest + install MySQL 8.4.13.1 dan PostgreSQL 18.7 (archive, SHA-256).
 - [x] Fondasi process supervisor: process tree, graceful stop, health command,
-      status; teruji dengan proses Windows nyata.
+      env, log redirection, status; teruji dengan proses Windows nyata.
 - [x] Inisialisasi datadir MySQL/PostgreSQL + kredensial acak tersimpan.
-- [x] Service supervision MySQL/PostgreSQL: start/stop, health check, log tail,
-      port dinamis + deteksi bentrok.
+- [x] Service supervision MySQL/PostgreSQL: start/stop, health, log, port
+      dinamis + deteksi bentrok.
 - [x] Provisioning database/user + kredensial aplikasi (akses lokal teruji).
-- [ ] Supervisi nyata Nginx + php-cgi per versi.
-- [ ] Log viewer umum untuk semua service (database sudah).
+- [x] Supervisi Nginx + Apache + PHP-CGI per versi dengan generated config.
+- [x] Log viewer database + web stack lewat dialog UI.
 
 ### M2 — Vhost + elevasi
 
@@ -345,16 +353,15 @@ tunnel.
 
 ### 6.1 Yang sudah ada
 
-Frontend (Vitest + Testing Library, 19 test):
+Frontend (Vitest + Testing Library, 21 test):
 
 - `src/lib/i18n.test.ts` — terjemahan ID/EN + interpolasi.
 - `src/lib/sites.test.ts` — normalisasi/validasi nama site dan domain.
-- `src/test/app.test.tsx` — render dashboard, ganti bahasa lewat
-  DropdownMenu, tambah site lewat shadcn Select, install Adminer dari tab
-  Komponen, inisialisasi MySQL + reveal kredensial, lifecycle PostgreSQL
-  (start/stop/log/ubah port), dan provisioning PostgreSQL + reveal password.
+- `src/test/app.test.tsx` — render dashboard, ganti bahasa, tambah site,
+  install Adminer, inisialisasi MySQL, lifecycle PostgreSQL, provisioning
+  PostgreSQL, start/stop + log Nginx, serta update port Web Stack.
 
-Rust (`cargo test --workspace`, 77 core + 1 app + 4 ignored):
+Rust (`cargo test --workspace`, 92 core + 5 app + 5 ignored):
 
 - Core `config` / `domain` — default port/TLD, serialisasi camelCase, daftar
   PHP, normalisasi/validasi nama site, kelengkapan service.
@@ -371,6 +378,9 @@ Rust (`cargo test --workspace`, 77 core + 1 app + 4 ignored):
   deteksi port bentrok, provisioning database/user via mysql/psql (SQL file
   sementara, validasi identifier, reserved `root`/`postgres`), dan init +
   start/stop + provisioning nyata lewat test ignored.
+- Core `web` — generator php.ini, nginx.conf, rewrite httpd.conf, spec
+  Nginx/Apache/PHP-CGI, health TCP, log path, port editor validation, dan
+  test HTTP nyata Nginx→PHP + Apache lewat test ignored.
 - Test ignored `installs_adminer_from_upstream` — unduhan nyata Adminer dari
   GitHub + verifikasi checksum + file hasil install; dijalankan manual dan
   lulus.
@@ -384,22 +394,27 @@ Rust (`cargo test --workspace`, 77 core + 1 app + 4 ignored):
   8.4.13.1 dan PostgreSQL 18.7 (~670 MB), install arsip, inisialisasi datadir
   pada port bebas, start + health + log, provisioning database/user, query
   sebagai user baru, lalu stop; lulus dalam 619 detik.
+- Test ignored `starts_web_stack_from_upstream` — install PHP 8.4, Nginx, dan
+  Apache; start PHP-CGI pool + Nginx + Apache di port bebas; HTTP GET
+  `index.php` lewat Nginx (hasil `nginx-php-ok`) dan `index.html` lewat Apache
+  (hasil `apache-ok`); stop; lulus dalam 61 detik.
 
-### 6.2 Status verifikasi (2026-12-06, v0.0.8)
+### 6.2 Status verifikasi (2026-12-06, v0.0.9)
 
 | Pemeriksaan | Hasil |
 | --- | --- |
-| `npm run check` | Lulus; typecheck + 19/19 test + build |
-| `npm run build` | Lulus; 507,79 kB JS (gzip 150,80 kB), 69,61 kB CSS (gzip 11,89 kB); ada warning chunk >500 kB |
-| `cargo test --workspace` | Lulus, 77 core + 1 app test (4 ignored) |
+| `npm run check` | Lulus; typecheck + 21/21 test + build |
+| `npm run build` | Lulus; 526,53 kB JS (gzip 153,78 kB), 69,55 kB CSS (gzip 11,89 kB); warning chunk >500 kB |
+| `cargo test --workspace` | Lulus, 92 core + 5 app test (5 ignored) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Lulus |
 | `cargo build --workspace` | Lulus |
 | `cargo test -p localserver-core installs_databases_from_upstream -- --ignored` | Lulus; install + init + start + provisioning + akses user + stop nyata (619 detik) |
-| `npm run tauri build -- --no-bundle` | Lulus; `localserver.exe` v0.0.8 |
+| `cargo test -p localserver-core starts_web_stack_from_upstream -- --ignored` | Lulus; PHP-CGI + Nginx + Apache HTTP GET nyata (61 detik) |
+| `npm run tauri build -- --no-bundle` | Lulus; `localserver.exe` v0.0.9 |
 | Smoke test runtime | Lulus; window "Localserver", single-instance menolak instance kedua |
 | Visual check | Dashboard via Edge headless; tab Komponen memakai design system yang sama dan diuji Vitest |
-| `npm run version:bump` | Berhasil set 0.0.8 di semua manifest |
-| `.github/workflows/release.yml` | Auto-release portable zip + exe + SHA256SUMS; v0.0.7 terbit sukses |
+| `npm run version:bump` | Berhasil set 0.0.9 di semua manifest |
+| `.github/workflows/release.yml` | Auto-release portable zip + exe + SHA256SUMS; v0.0.8 terbit sukses |
 
 **Toolchain C++ (resolved 2026-12-06):** VS Installer menambahkan
 `Microsoft.VisualStudio.Component.VC.Tools.x86.x64` dan
@@ -411,8 +426,8 @@ mengonfirmasi komponen, `excpt.h` dan `lib/x64/msvcrt.lib` tersedia.
 - Test integrasi orchestrator untuk komponen arsip besar dengan fixture lokal.
 - Integration test generator config Nginx/Apache (snapshot string).
 - Test hosts block dan rollback.
-- Test provisioning database/user sudah ada; lanjut test service web
-  (Nginx/php-cgi) dan vhost/hosts.
+- Test web stack (Nginx/Apache/PHP-CGI) sudah ada; lanjut test vhost
+  generator, hosts helper, dan SSL.
 - Smoke test manual untuk perubahan port saat service berhenti dan trust CA.
 - CI Windows: release workflow menjalankan frontend check, Rust test, build,
   packaging, dan publikasi GitHub Release.
@@ -436,7 +451,9 @@ npm run tauri build -- --no-bundle
 | php-cgi tanpa FPM | Manajemen proses manual | Supervisor per versi + restart |
 | Updater zip portable tidak didukung Tauri | Update kompleks | Manifest bertanda tangan + helper luar folder + rollback |
 | UAC untuk hosts/CA/port | UX terganggu | Helper on-demand + allowlist IPC |
-| Port 80/443 dipakai IIS/Laragon | Service gagal start | Deteksi port, pesan jelas, fallback port |
+| Port 80/443 butuh admin dan mudah bentrok | Service gagal start | Default port tinggi 8080/8443/8081 + editor UI; 80/443 + helper UAC menyusul |
+| Apache `-k shutdown` lambat | Stop bisa fallback force kill | Timeout 10 detik + force kill; log tetap tersedia |
+| Port PHP-CGI tetap 9001-9003 | Bentrok bila port dipakai | Validasi bentrok dengan web/DB port; editor pool port menyusul |
 | MySQL GPL bila dibundel | Kewajiban lisensi | Unduh on-demand, sediakan notice bila bundling |
 | `caching_sha2_password` MySQL 8.4 | Klien lama gagal | Dokumentasi + opsi user auth |
 | Antivirus/SmartScreen | Binary diblokir | Code signing saat rilis, tanpa exclusion otomatis |
@@ -521,8 +538,8 @@ Riset dilakukan 2026-12-06; verifikasi ulang versi sebelum implementasi.
 3. Apakah installer MSI/NSIS diperlukan di luar portable zip?
 4. Branding final (ikon awal sudah dibuat dari `public/localserver.svg`).
 5. Apakah auto-start memakai plugin Tauri `autostart` atau registry langsung.
-6. Prioritas 0.0.9: supervision Nginx/Apache + php-cgi, atau vhost generator
-   + hosts helper?
+6. Prioritas 0.0.10: vhost generator + hosts helper, SSL lokal, atau
+   pemulihan status service setelah restart?
 
 ## 10. Protokol update dokumen
 

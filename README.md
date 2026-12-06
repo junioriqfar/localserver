@@ -5,11 +5,11 @@ Windows-first, dengan inti yang dirancang agar bisa diport lintas platform.
 
 Repository: <https://github.com/junioriqfar/localserver>
 
-> Status: **prototipe awal v0.0.8**. UI, state management, tray, katalog stack
-> v1 lengkap, inisialisasi + start/stop MySQL/PostgreSQL, port dinamis, log,
-> dan provisioning database/user sudah ada. Sudah lolos typecheck, 19 test
-> frontend, 77 core + 1 app test Rust (+4 unduhan nyata), clippy, release
-> build, dan smoke test Windows. Supervisi web stack, SSL, dan vhost otomatis
+> Status: **prototipe awal v0.0.9**. UI, state management, tray, katalog stack
+> v1 lengkap, database supervision/provisioning, serta Web Stack
+> Nginx/Apache/PHP-CGI dengan port editor dan log sudah ada. Sudah lolos
+> typecheck, 21 test frontend, 92 core + 5 app test Rust (+5 unduhan nyata),
+> clippy, release build, dan smoke test Windows. SSL dan vhost otomatis
 > menyusul sesuai roadmap di [`docs/PLANNING.md`](docs/PLANNING.md).
 
 ## Fitur yang sudah ada
@@ -29,29 +29,32 @@ Repository: <https://github.com/junioriqfar/localserver>
   diubah dengan deteksi bentrok.
 - Provisioning database/user dari UI; user default = nama database, password
   acak, dan akses lokal. Kredensial aplikasi disimpan di `data/databases.json`.
+- Web Stack: start/stop Nginx, Apache, dan PHP-CGI pool per versi, health/PID,
+  log, serta port editor (default Nginx 8080/8443, Apache 8081).
 - State site/service dengan persistensi JSON.
 - System tray, hide-to-tray, single instance.
-- 19 test frontend (Vitest + Testing Library), 77 core + 1 app test Rust, dan
-  4 test unduhan nyata.
+- 21 test frontend (Vitest + Testing Library), 92 core + 5 app test Rust, dan
+  5 test unduhan nyata.
 - Mock API sehingga UI bisa dikembangkan lewat browser tanpa Tauri.
 
 ## Rencana v1
 
 - PHP 8.2/8.3/8.4 per project.
 - MySQL + PostgreSQL (unduh, start/stop, database/user).
-- Nginx 80/443 sebagai reverse proxy, Apache internal 8080.
+- Nginx front proxy (default 8080/8443; 80/443 via helper UAC menyusul),
+  Apache internal 8081.
 - Auto virtual host `<nama>.test` + hosts file.
 - Local CA + HTTPS otomatis.
 - Adminer, portable zip, auto-update.
 
 ## Versioning
 
-Versi saat ini **0.0.8**. Setiap perubahan menaikkan patch: `0.0.9`, `0.0.10`,
+Versi saat ini **0.0.9**. Setiap perubahan menaikkan patch: `0.0.10`, `0.0.11`,
 dan seterusnya.
 
 ```bash
-npm run version:bump          # 0.0.8 -> 0.0.9
-node scripts/bump-version.mjs 0.0.9
+npm run version:bump          # 0.0.9 -> 0.0.10
+node scripts/bump-version.mjs 0.0.10
 ```
 
 > Kredensial database (admin dan aplikasi) disimpan lokal di

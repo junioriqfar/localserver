@@ -37,7 +37,7 @@ pub fn default_services() -> Vec<ServiceSnapshot> {
             name: "Nginx".to_string(),
             version: "1.30.8".to_string(),
             status: ServiceStatus::Running,
-            port: Some(80),
+            port: Some(8080),
             autostart: true,
         },
         ServiceSnapshot {
@@ -45,7 +45,7 @@ pub fn default_services() -> Vec<ServiceSnapshot> {
             name: "Apache".to_string(),
             version: "2.4.71".to_string(),
             status: ServiceStatus::Stopped,
-            port: Some(8080),
+            port: Some(8081),
             autostart: false,
         },
         ServiceSnapshot {

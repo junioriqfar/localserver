@@ -15,10 +15,12 @@ use localserver_core::download::{
 };
 use localserver_core::stack::{StackCatalog, build_catalog, install_component, is_installed};
 use localserver_core::storage;
+use localserver_core::web::{WebServiceKind, WebStatus};
 
 static INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static DATABASE_INIT_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static DATABASE_OPERATION_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+static WEB_OPERATION_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
 struct InstallGuard;
 
@@ -68,6 +70,23 @@ impl DatabaseOperationGuard {
 impl Drop for DatabaseOperationGuard {
     fn drop(&mut self) {
         DATABASE_OPERATION_IN_PROGRESS.store(false, Ordering::SeqCst);
+    }
+}
+
+struct WebOperationGuard;
+
+impl WebOperationGuard {
+    fn acquire() -> Result<Self, String> {
+        WEB_OPERATION_IN_PROGRESS
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .map(|_| Self)
+            .map_err(|_| "another web service operation is already running".to_string())
+    }
+}
+
+impl Drop for WebOperationGuard {
+    fn drop(&mut self) {
+        WEB_OPERATION_IN_PROGRESS.store(false, Ordering::SeqCst);
     }
 }
 
@@ -248,4 +267,56 @@ pub async fn create_database(
     })
     .await
     .map_err(|error| format!("database provisioning task failed: {error}"))?
+}
+
+#[tauri::command]
+pub fn get_web_status(state: State<'_, AppState>) -> Result<WebStatus, String> {
+    Ok(state.web_status())
+}
+
+#[tauri::command]
+pub async fn start_web_service(
+    kind: WebServiceKind,
+    version: Option<String>,
+    app: AppHandle,
+) -> Result<WebStatus, String> {
+    let _guard = WebOperationGuard::acquire()?;
+
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().start_web(kind, version))
+        .await
+        .map_err(|error| format!("web service start task failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn stop_web_service(
+    kind: WebServiceKind,
+    version: Option<String>,
+    app: AppHandle,
+) -> Result<WebStatus, String> {
+    let _guard = WebOperationGuard::acquire()?;
+
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().stop_web(kind, version))
+        .await
+        .map_err(|error| format!("web service stop task failed: {error}"))?
+}
+
+#[tauri::command]
+pub fn get_web_log(
+    kind: WebServiceKind,
+    version: Option<String>,
+    max_bytes: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    Ok(state.web_log(kind, version.as_deref(), max_bytes))
+}
+
+#[tauri::command]
+pub fn update_web_ports(
+    http_port: u16,
+    https_port: u16,
+    apache_port: u16,
+    state: State<'_, AppState>,
+) -> Result<WebStatus, String> {
+    let _guard = WebOperationGuard::acquire()?;
+    state.update_web_ports(http_port, https_port, apache_port)
 }

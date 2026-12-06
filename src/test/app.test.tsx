@@ -261,4 +261,65 @@ describe("App", () => {
     expect(password).toHaveAttribute("type", "text");
     expect(password).toHaveValue("demo-app_db-postgres");
   });
+
+  it("starts, logs, and stops Nginx from the web stack tab", async () => {
+    const user = userEvent.setup();
+    renderApp();
+
+    await screen.findByRole("heading", { level: 1, name: "Dasbor" });
+    await user.click(screen.getByRole("button", { name: "Layanan" }));
+
+    expect(await screen.findByRole("tab", { name: "Web Stack" })).toBeInTheDocument();
+
+    await user.click(
+      await screen.findByRole("button", { name: "Mulai Nginx" }),
+    );
+
+    expect(await screen.findByText("Berjalan")).toBeInTheDocument();
+    expect(await screen.findByText("PID 6101")).toBeInTheDocument();
+
+    await user.click(
+      await screen.findByRole("button", { name: "Lihat log Nginx" }),
+    );
+
+    expect(await screen.findByText(/demo log/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Tutup" }));
+
+    await user.click(
+      await screen.findByRole("button", { name: "Hentikan Nginx" }),
+    );
+
+    await waitFor(() =>
+      expect(screen.queryByText("PID 6101")).not.toBeInTheDocument(),
+    );
+  });
+
+  it("updates and persists the web stack ports", async () => {
+    const user = userEvent.setup();
+    renderApp();
+
+    await screen.findByRole("heading", { level: 1, name: "Dasbor" });
+    await user.click(screen.getByRole("button", { name: "Layanan" }));
+
+    const httpInput = await screen.findByLabelText("Nginx HTTP");
+    const apacheInput = screen.getByLabelText("Apache internal");
+
+    await user.clear(httpInput);
+    await user.type(httpInput, "8090");
+    await user.clear(apacheInput);
+    await user.type(apacheInput, "8091");
+    const saveButton = screen.getByRole("button", { name: "Simpan port" });
+    await waitFor(() => expect(saveButton).toBeEnabled());
+    await user.click(saveButton);
+
+    expect(
+      await screen.findByText("Port web berhasil diperbarui.", undefined, {
+        timeout: 3000,
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Nginx HTTP")).toHaveValue(8090);
+    expect(screen.getByLabelText("Nginx HTTPS")).toHaveValue(8443);
+    expect(screen.getByLabelText("Apache internal")).toHaveValue(8091);
+  });
 });

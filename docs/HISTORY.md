@@ -6,6 +6,78 @@ berubah.
 
 ---
 
+## 2026-12-06 — v0.0.9: Web Stack Nginx/Apache/PHP-CGI + port editor
+
+### Scope
+
+- Supervisi Nginx, Apache, dan PHP-CGI pool per versi PHP dari tab Web Stack.
+- Default port tinggi: Nginx HTTP 8080, HTTPS 8443, Apache internal 8081,
+  PHP-CGI 8.4/8.3/8.2 = 9001/9002/9003.
+- Port web dapat diubah dari UI dengan validasi bentrok.
+- Tidak memakai port 80/443 agar tidak butuh admin dan tidak bentrok Laragon.
+- SSL dan vhost otomatis belum termasuk.
+
+### Backend
+
+- `AppConfig`: default web ports 8080/8443/8081; migrasi config lama 80/443
+  ke port tinggi dan disimpan.
+- Modul core `web`:
+  - Generator `php.ini` (extension umum: curl, fileinfo, mbstring, openssl,
+    pdo_mysql, pdo_pgsql, mysqli; timezone UTC).
+  - Generator `nginx.conf` dengan fastcgi ke pool PHP tertinggi; root www;
+    temp/pid/log di `data/`.
+  - Rewrite `httpd.conf` Apache Lounge: SRVROOT, Listen, ServerName,
+    DocumentRoot, log, PidFile.
+  - Spec Nginx/Apache/PHP-CGI, health TCP, log path, port validation.
+- AppState/commands: status Web Stack, start/stop Nginx/Apache/PHP, log,
+  update web ports. Guard operasi web terpisah dari database.
+- Validasi lintas-port: web port tidak boleh bentrok dengan DB port, Apache,
+  atau PHP pool; DB port tidak boleh bentrok dengan Apache/PHP pool.
+- Test ignored baru `starts_web_stack_from_upstream`: install PHP 8.4,
+  Nginx, Apache; start PHP-CGI + Nginx + Apache di port bebas; HTTP GET
+  `index.php` lewat Nginx (`nginx-php-ok`) dan `index.html` lewat Apache
+  (`apache-ok`); stop. Lulus 60,89 detik.
+
+### Frontend
+
+- Tab Runtime diganti **Web Stack**: kartu Nginx, Apache, daftar PHP pool,
+  status/PID, start/stop, log dialog, dan port editor.
+- Port editor menampilkan error invalid/bentrok dan terkunci saat service
+  berjalan.
+- Mock Web Stack lengkap untuk pengembangan/test.
+- Test baru: start/log/stop Nginx dan update port Web Stack. Total test
+  frontend: 21. Test port sempat flaky karena race tombol disabled; assertion
+  menunggu tombol enabled + timeout 3 detik.
+
+### Verifikasi (v0.0.9)
+
+| Perintah | Hasil |
+| --- | --- |
+| `npm run check` | Lulus; typecheck + 21/21 test + build (warning chunk >500 kB) |
+| `npm run build` | Lulus; 526,53 kB JS (gzip 153,78 kB), 69,55 kB CSS (gzip 11,89 kB) |
+| `cargo test --workspace` | Lulus; 92 core + 5 app test, 5 ignored |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Lulus |
+| `cargo test -p localserver-core starts_web_stack_from_upstream -- --ignored` | Lulus; Nginx+PHP-CGI+Apache HTTP GET nyata (61 detik) |
+| `npm run tauri build -- --no-bundle` | Lulus; `localserver.exe` v0.0.9 |
+| Smoke test runtime | Lulus; window "Localserver", single-instance menolak instance kedua |
+| `npm run version:bump` | 0.0.8 → 0.0.9 |
+
+### Git
+
+- Commit fitur v0.0.9 dan push ke
+  `https://github.com/junioriqfar/localserver.git` (`main`).
+- Push memicu workflow Release untuk membuat GitHub Release v0.0.9.
+
+### Berikutnya (0.0.10)
+
+- Vhost generator + hosts helper, SSL lokal, dan/atau pemulihan status service
+  setelah app restart.
+- Catatan: Apache `-k shutdown` bisa fallback force kill setelah timeout;
+  PHP-CGI selalu force-kill; port pool PHP masih tetap; service state belum
+  dipulihkan setelah restart.
+
+---
+
 ## 2026-12-06 — v0.0.8: provisioning database/user MySQL/PostgreSQL
 
 ### Scope

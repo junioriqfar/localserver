@@ -2058,7 +2058,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "localserver"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "localserver-core",
  "serde",
@@ -2066,11 +2066,12 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
+ "tempfile",
 ]
 
 [[package]]
 name = "localserver-core"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "command-group",
  "serde",

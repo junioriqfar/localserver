@@ -15,6 +15,10 @@ import type {
   StackCatalog,
   StackComponentKind,
   StackInstallProgress,
+  PhpPoolInfo,
+  WebServiceInfo,
+  WebServiceKind,
+  WebStatus,
 } from "@/lib/types";
 
 function clone<T>(value: T): T {
@@ -26,7 +30,7 @@ function isTauriRuntime(): boolean {
 }
 
 let mockSnapshot: AppSnapshot = {
-  version: "0.0.8",
+  version: "0.0.9",
   dataDir: "data",
   tld: "test",
   httpPort: 80,
@@ -38,7 +42,7 @@ let mockSnapshot: AppSnapshot = {
       name: "Nginx",
       version: "1.30.8",
       status: "running",
-      port: 80,
+      port: 8080,
       autostart: true,
     },
     {
@@ -46,7 +50,7 @@ let mockSnapshot: AppSnapshot = {
       name: "Apache",
       version: "2.4.71",
       status: "stopped",
-      port: 8080,
+      port: 8081,
       autostart: false,
     },
     {
@@ -170,6 +174,48 @@ let mockProvisioning: DatabaseProvisioning = {
   postgres: [],
 };
 
+let mockWebStatus: WebStatus = {
+  nginx: {
+    installed: true,
+    version: "1.30.8",
+    status: "stopped",
+    pid: null,
+    port: 8080,
+    httpsPort: 8443,
+  },
+  apache: {
+    installed: true,
+    version: "2.4.71",
+    status: "stopped",
+    pid: null,
+    port: 8081,
+    httpsPort: null,
+  },
+  php: [
+    {
+      version: "8.4.28",
+      installed: true,
+      status: "stopped",
+      pid: null,
+      port: 9001,
+    },
+    {
+      version: "8.3.37",
+      installed: true,
+      status: "stopped",
+      pid: null,
+      port: 9002,
+    },
+    {
+      version: "8.2.36",
+      installed: true,
+      status: "stopped",
+      pid: null,
+      port: 9003,
+    },
+  ],
+};
+
 function validateDatabaseIdentifier(value: string): boolean {
   return /^[a-z_][a-z0-9_]{0,62}$/.test(value);
 }
@@ -185,6 +231,49 @@ function updateMockDatabaseEntry(
     ),
   };
   return clone(mockDatabaseStatus);
+}
+
+function updateMockWebService(
+  kind: "nginx" | "apache",
+  update: (entry: WebServiceInfo) => WebServiceInfo,
+): WebStatus {
+  mockWebStatus = {
+    ...mockWebStatus,
+    [kind]: update(mockWebStatus[kind]),
+  };
+  return clone(mockWebStatus);
+}
+
+function updateMockPhpPool(
+  version: string | undefined,
+  update: (entry: PhpPoolInfo) => PhpPoolInfo,
+): WebStatus {
+  const index = version
+    ? mockWebStatus.php.findIndex((pool) => pool.version === version)
+    : 0;
+  if (index < 0) {
+    throw new Error("php_version_not_found");
+  }
+  mockWebStatus = {
+    ...mockWebStatus,
+    php: mockWebStatus.php.map((pool, poolIndex) =>
+      poolIndex === index ? update(pool) : pool,
+    ),
+  };
+  return clone(mockWebStatus);
+}
+
+function mockWebPid(kind: WebServiceKind, version?: string): number {
+  if (kind === "nginx") {
+    return 6101;
+  }
+  if (kind === "apache") {
+    return 6102;
+  }
+  const index = version
+    ? mockWebStatus.php.findIndex((pool) => pool.version === version)
+    : 0;
+  return 6201 + Math.max(index, 0);
 }
 
 function withServiceStatus(
@@ -472,4 +561,142 @@ export async function onStackInstallProgress(
     (event) => handler(event.payload),
   );
   return unlisten;
+}
+
+export async function getWebStatus(): Promise<WebStatus> {
+  if (!isTauriRuntime()) {
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    return clone(mockWebStatus);
+  }
+  return invoke<WebStatus>("get_web_status");
+}
+
+export async function startWebService(
+  kind: WebServiceKind,
+  version?: string,
+): Promise<WebStatus> {
+  if (!isTauriRuntime()) {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    if (kind === "php") {
+      return updateMockPhpPool(version, (pool) => ({
+        ...pool,
+        status: "running",
+        pid: mockWebPid(kind, version),
+      }));
+    }
+    return updateMockWebService(kind, (entry) => ({
+      ...entry,
+      status: "running",
+      pid: mockWebPid(kind, version),
+    }));
+  }
+  return invoke<WebStatus>("start_web_service", {
+    kind,
+    version: version ?? null,
+  });
+}
+
+export async function stopWebService(
+  kind: WebServiceKind,
+  version?: string,
+): Promise<WebStatus> {
+  if (!isTauriRuntime()) {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    if (kind === "php") {
+      return updateMockPhpPool(version, (pool) => ({
+        ...pool,
+        status: "stopped",
+        pid: null,
+      }));
+    }
+    return updateMockWebService(kind, (entry) => ({
+      ...entry,
+      status: "stopped",
+      pid: null,
+    }));
+  }
+  return invoke<WebStatus>("stop_web_service", {
+    kind,
+    version: version ?? null,
+  });
+}
+
+export async function getWebLog(
+  kind: WebServiceKind,
+  version?: string,
+  maxBytes?: number,
+): Promise<string> {
+  if (!isTauriRuntime()) {
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    const name =
+      kind === "nginx"
+        ? "Nginx"
+        : kind === "apache"
+          ? "Apache"
+          : `PHP-CGI ${version ?? ""}`.trim();
+    const entry =
+      kind === "php"
+        ? mockWebStatus.php.find(
+            (pool) => pool.version === version,
+          ) ?? mockWebStatus.php[0]
+        : mockWebStatus[kind];
+    const port = entry?.port ?? "-";
+    const httpsPort =
+      kind === "php" ? null : (mockWebStatus[kind].httpsPort ?? null);
+    return [
+      `[localserver] ${name} demo log`,
+      `[localserver] version: ${entry?.version ?? version ?? "-"}`,
+      `[localserver] listening on 127.0.0.1:${port}${
+        httpsPort ? ` (https ${httpsPort})` : ""
+      }`,
+      `[localserver] process status: ${entry?.status ?? "stopped"}`,
+      `[localserver] pid: ${entry?.pid ?? "-"}`,
+    ].join("\n");
+  }
+  return invoke<string>("get_web_log", {
+    kind,
+    version: version ?? null,
+    maxBytes,
+  });
+}
+
+export async function updateWebPorts(
+  httpPort: number,
+  httpsPort: number,
+  apachePort: number,
+): Promise<WebStatus> {
+  if (!isTauriRuntime()) {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const ports = [httpPort, httpsPort, apachePort];
+    if (ports.some((port) => !Number.isInteger(port) || port < 1 || port > 65535)) {
+      throw new Error("port_invalid");
+    }
+    if (new Set(ports).size !== ports.length) {
+      throw new Error("port_conflict");
+    }
+    const databasePorts = mockDatabaseStatus.databases.map(
+      (entry) => entry.port,
+    );
+    if (ports.some((port) => databasePorts.includes(port))) {
+      throw new Error("port_conflict: database");
+    }
+    mockWebStatus = {
+      ...mockWebStatus,
+      nginx: {
+        ...mockWebStatus.nginx,
+        port: httpPort,
+        httpsPort,
+      },
+      apache: {
+        ...mockWebStatus.apache,
+        port: apachePort,
+      },
+    };
+    return clone(mockWebStatus);
+  }
+  return invoke<WebStatus>("update_web_ports", {
+    httpPort,
+    httpsPort,
+    apachePort,
+  });
 }

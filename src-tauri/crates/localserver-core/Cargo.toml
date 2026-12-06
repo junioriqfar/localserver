@@ -1,6 +1,6 @@
 [package]
 name = "localserver-core"
-version = "0.0.8"
+version = "0.0.9"
 description = "Portable core for Localserver"
 authors = ["Localserver contributors"]
 edition = "2024"
