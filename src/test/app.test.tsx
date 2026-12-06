@@ -84,12 +84,16 @@ describe("App", () => {
 
     expect(await screen.findByText("Adminer")).toBeInTheDocument();
     expect(screen.getByText(/6\.3\.2/)).toBeInTheDocument();
+    expect(screen.getAllByText("PHP").length).toBeGreaterThanOrEqual(3);
+    expect(screen.getByText(/8\.4\.28/)).toBeInTheDocument();
 
-    const installButton = await screen.findByRole("button", { name: "Pasang" });
+    const installButton = await screen.findByRole("button", {
+      name: "Pasang Adminer 6.3.2",
+    });
     await user.click(installButton);
 
     const installedButton = await screen.findByRole("button", {
-      name: "Terpasang",
+      name: "Terpasang Adminer 6.3.2",
     });
     expect(installedButton).toBeDisabled();
     expect(

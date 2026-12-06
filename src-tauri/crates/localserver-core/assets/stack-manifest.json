@@ -8,6 +8,27 @@
       "sha256": "ce483970a327d069b1e07e979b1e5fe201f5ba831a6f133b16edb8e404fc8ee3",
       "size": 588974,
       "targetFile": "adminer.php"
+    },
+    {
+      "kind": "php",
+      "version": "8.4.28",
+      "url": "https://windows.php.net/downloads/releases/php-8.4.28-nts-Win32-vs17-x64.zip",
+      "sha256": "c1f9280588b7b6ad7b518969022f0b0175f106fab9d0639ad0e4ce7cd47ac1ed",
+      "size": 35384096
+    },
+    {
+      "kind": "php",
+      "version": "8.3.37",
+      "url": "https://windows.php.net/downloads/releases/php-8.3.37-nts-Win32-vs16-x64.zip",
+      "sha256": "38808a798485e1c0938dfcce7e942131415fc6c7834f83a5a85a4c4edb5539d6",
+      "size": 34185054
+    },
+    {
+      "kind": "php",
+      "version": "8.2.36",
+      "url": "https://windows.php.net/downloads/releases/php-8.2.36-nts-Win32-vs16-x64.zip",
+      "sha256": "0b541b7e9db3c55b9324f3f1f30f084a340657d1b57ca4f7a3acaca6b2e8a799",
+      "size": 33785611
     }
   ]
 }

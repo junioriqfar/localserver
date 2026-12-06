@@ -6,6 +6,67 @@ berubah.
 
 ---
 
+## 2026-12-06 — v0.0.3: manifest + install PHP 8.2/8.3/8.4
+
+### Scope
+
+- Fitur 0.0.3: perluas katalog stack dengan PHP NTS Windows x64:
+  PHP 8.4.28, 8.3.37, dan 8.2.36.
+- Install arsip end-to-end ke `stack/php/<versi>/` dan verifikasi resmi.
+- Nginx, Apache, MySQL, dan PostgreSQL belum dimasukkan.
+
+### Backend
+
+- Tiga entri PHP ditambahkan ke embedded manifest dengan URL resmi
+  windows.php.net, SHA-256, dan ukuran byte persis:
+  - 8.4.28: 35.384.096 byte, `php-8.4.28-nts-Win32-vs17-x64.zip`
+  - 8.3.37: 34.185.054 byte, `php-8.3.37-nts-Win32-vs16-x64.zip`
+  - 8.2.36: 33.785.611 byte, `php-8.2.36-nts-Win32-vs16-x64.zip`
+- SHA-256 dicocokkan dengan `releases.json` resmi windows.php.net dan
+  diverifikasi ulang setelah unduhan.
+- Arsip PHP tidak memiliki folder root di dalam ZIP (`php.exe` ada di root),
+  sehingga `archiveRoot` tidak diisi; installer memindahkan seluruh isi
+  ekstraksi ke folder versi.
+- Test ignored baru `installs_php_releases_from_upstream` mengunduh ketiga
+  build nyata, install, dan memverifikasi `php.exe`. Test dijalankan manual:
+  **2 ignored test lulus** (Adminer + PHP) dalam 18,25 detik.
+- Test normal: 53 lulus; clippy bersih; fmt bersih.
+
+### Frontend
+
+- Katalog mock kini memuat Adminer + tiga PHP.
+- Deskripsi PHP (NTS untuk Nginx/php-cgi) ditambahkan di ID/EN.
+- Tombol install kini memiliki accessible name yang menyertakan komponen +
+  versi (mis. “Pasang Adminer 6.3.2”), menghindari ambiguitas ketika ada
+  beberapa tombol Pasang.
+- Test aplikasi memverifikasi PHP 8.4.28 tampil dan flow install Adminer tetap
+  berjalan. Total test frontend: 16.
+
+### Verifikasi (v0.0.3)
+
+| Perintah | Hasil |
+| --- | --- |
+| `npm run check` | Lulus; typecheck + 16/16 test + build |
+| `npm run build` | Lulus; 476,98 kB JS (gzip 143,76 kB), 67,26 kB CSS (gzip 11,52 kB) |
+| `cargo test --workspace` | Lulus; 53 test, 2 ignored |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Lulus |
+| `cargo test -p localserver-core -- --ignored` | Lulus; Adminer + PHP 8.2/8.3/8.4 nyata |
+| `npm run tauri build -- --no-bundle` | Lulus; `localserver.exe` v0.0.3 |
+| Smoke test runtime | Lulus; window "Localserver", single-instance menolak instance kedua |
+| `npm run version:bump` | 0.0.2 → 0.0.3 |
+
+### Git
+
+- Commit fitur v0.0.3 dan push ke
+  `https://github.com/junioriqfar/localserver.git` (`main`).
+
+### Berikutnya (0.0.4)
+
+- Tambahkan Nginx/Apache/MySQL/PostgreSQL ke katalog, atau lanjut ke service
+  supervision nyata. Menunggu keputusan pemilik proyek.
+
+---
+
 ## 2026-12-06 — v0.0.2: katalog stack + install Adminer end-to-end
 
 ### Scope

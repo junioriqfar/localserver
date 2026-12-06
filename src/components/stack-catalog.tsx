@@ -63,6 +63,7 @@ const stackNames: Record<StackComponentKind, string> = {
 
 const stackDescriptions: Partial<Record<StackComponentKind, TranslationKey>> = {
   adminer: "services.adminerDescription",
+  php: "services.phpDescription",
 };
 
 export function stackComponentName(kind: StackComponentKind): string {
@@ -199,6 +200,7 @@ export function StackCatalogPanel({
                       variant={component.installed ? "outline" : "default"}
                       className="min-w-[92px]"
                       disabled={disabled}
+                      aria-label={`${pending ? t("services.installing") : component.installed ? t("services.installed") : t("services.install")} ${stackNames[component.kind]} ${component.version}`}
                       onClick={() => onInstall(component)}
                     >
                       {pending ? (

@@ -1,7 +1,7 @@
 {
   "name": "localserver",
   "private": true,
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "A portable, open-source Laragon alternative built with Rust and Tauri",
   "license": "MIT",
   "type": "module",

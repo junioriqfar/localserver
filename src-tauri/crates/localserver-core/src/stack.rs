@@ -617,4 +617,37 @@ mod tests {
         assert!(fs::read(&file).unwrap().starts_with(b"<?php"));
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
     }
+
+    #[test]
+    #[ignore = "downloads PHP NTS builds from windows.php.net; run manually with --ignored"]
+    fn installs_php_releases_from_upstream() {
+        let root = tempfile::tempdir().unwrap();
+        let manifest = crate::download::embedded_manifest().unwrap();
+        let downloader = crate::download::HttpDownloader::new();
+        let versions: Vec<String> = manifest
+            .components
+            .iter()
+            .filter(|component| component.kind == ComponentKind::Php)
+            .map(|component| component.version.clone())
+            .collect();
+
+        assert_eq!(versions.len(), 3);
+
+        for version in versions {
+            let catalog = install_component(
+                &manifest,
+                ComponentKind::Php,
+                &version,
+                root.path(),
+                &downloader,
+                &mut |_| {},
+            )
+            .unwrap();
+
+            assert!(catalog.is_installed(ComponentKind::Php, &version));
+            let php = root.path().join("php").join(&version).join("php.exe");
+            assert!(php.is_file(), "php.exe is missing for {version}");
+            assert!(fs::metadata(&php).unwrap().len() > 100_000);
+        }
+    }
 }

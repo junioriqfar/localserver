@@ -22,7 +22,7 @@ function isTauriRuntime(): boolean {
 }
 
 let mockSnapshot: AppSnapshot = {
-  version: "0.0.2",
+  version: "0.0.3",
   dataDir: "data",
   tld: "test",
   httpPort: 80,
@@ -89,6 +89,24 @@ let mockStackCatalog: StackCatalog = {
       kind: "adminer",
       version: "6.3.2",
       size: 588974,
+      installed: false,
+    },
+    {
+      kind: "php",
+      version: "8.4.28",
+      size: 35384096,
+      installed: false,
+    },
+    {
+      kind: "php",
+      version: "8.3.37",
+      size: 34185054,
+      installed: false,
+    },
+    {
+      kind: "php",
+      version: "8.2.36",
+      size: 33785611,
       installed: false,
     },
   ],

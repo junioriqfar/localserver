@@ -307,7 +307,7 @@ mod tests {
     }
 
     #[test]
-    fn embedded_manifest_contains_adminer_release() {
+    fn embedded_manifest_contains_releases() {
         let manifest = embedded_manifest().unwrap();
         let adminer = manifest
             .components
@@ -326,6 +326,56 @@ mod tests {
         );
         assert_eq!(adminer.size, 588974);
         assert_eq!(adminer.target_file.as_deref(), Some("adminer.php"));
+
+        let expected_php = [
+            (
+                "8.4.28",
+                35384096,
+                "c1f9280588b7b6ad7b518969022f0b0175f106fab9d0639ad0e4ce7cd47ac1ed",
+                "vs17",
+            ),
+            (
+                "8.3.37",
+                34185054,
+                "38808a798485e1c0938dfcce7e942131415fc6c7834f83a5a85a4c4edb5539d6",
+                "vs16",
+            ),
+            (
+                "8.2.36",
+                33785611,
+                "0b541b7e9db3c55b9324f3f1f30f084a340657d1b57ca4f7a3acaca6b2e8a799",
+                "vs16",
+            ),
+        ];
+
+        for (version, size, sha256, toolset) in expected_php {
+            let component = manifest
+                .components
+                .iter()
+                .find(|component| {
+                    component.kind == ComponentKind::Php && component.version == version
+                })
+                .unwrap_or_else(|| panic!("PHP {version} is embedded"));
+
+            assert_eq!(component.size, size);
+            assert_eq!(component.sha256, sha256);
+            assert!(
+                component
+                    .url
+                    .ends_with(&format!("php-{version}-nts-Win32-{toolset}-x64.zip"))
+            );
+            assert!(component.archive_root.is_none());
+            assert!(component.target_file.is_none());
+        }
+
+        assert_eq!(
+            manifest
+                .components
+                .iter()
+                .filter(|component| component.kind == ComponentKind::Php)
+                .count(),
+            3
+        );
         assert!(embed_manifest().contains("\"schemaVersion\": 1"));
     }
 

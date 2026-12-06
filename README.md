@@ -5,9 +5,9 @@ Windows-first, dengan inti yang dirancang agar bisa diport lintas platform.
 
 Repository: <https://github.com/junioriqfar/localserver>
 
-> Status: **prototipe awal v0.0.2**. UI, state management, tray, katalog stack,
-> install Adminer end-to-end, dan fondasi process sudah ada. Sudah lolos
-> typecheck, 16 test frontend, 53 test Rust (+1 unduhan nyata), clippy, release
+> Status: **prototipe awal v0.0.3**. UI, state management, tray, katalog stack,
+> install Adminer + PHP 8.2/8.3/8.4, dan fondasi process sudah ada. Sudah lolos
+> typecheck, 16 test frontend, 53 test Rust (+2 unduhan nyata), clippy, release
 > build, dan smoke test Windows. Supervisi service nyata, SSL, dan vhost
 > otomatis menyusul sesuai roadmap di [`docs/PLANNING.md`](docs/PLANNING.md).
 
@@ -19,11 +19,12 @@ Repository: <https://github.com/junioriqfar/localserver>
   (Select, DropdownMenu, Dialog, Tooltip, Tabs, Progress, Switch).
 - Core Rust terpisah di `src-tauri/crates/localserver-core`: domain, config,
   storage, download manager, process supervisor, dan stack installer.
-- Katalog stack di tab **Services → Komponen**; install Adminer end-to-end
-  dengan download, verifikasi SHA-256, dan progress.
+- Katalog stack di tab **Services → Komponen**; install Adminer + PHP
+  8.2/8.3/8.4 (NTS) end-to-end dengan download, verifikasi SHA-256, dan
+  progress.
 - State site/service dengan persistensi JSON.
 - System tray, hide-to-tray, single instance.
-- 16 test frontend (Vitest + Testing Library) dan 53 test Rust + 1 test
+- 16 test frontend (Vitest + Testing Library) dan 53 test Rust + 2 test
   unduhan nyata.
 - Mock API sehingga UI bisa dikembangkan lewat browser tanpa Tauri.
 
@@ -38,11 +39,11 @@ Repository: <https://github.com/junioriqfar/localserver>
 
 ## Versioning
 
-Versi saat ini **0.0.2**. Setiap perubahan menaikkan patch: `0.0.3`, `0.0.4`,
+Versi saat ini **0.0.3**. Setiap perubahan menaikkan patch: `0.0.4`, `0.0.5`,
 dan seterusnya.
 
 ```bash
-npm run version:bump          # 0.0.2 -> 0.0.3
+npm run version:bump          # 0.0.3 -> 0.0.4
 node scripts/bump-version.mjs 0.0.5
 ```
 
