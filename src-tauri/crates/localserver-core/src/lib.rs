@@ -2,6 +2,7 @@ pub mod config;
 pub mod database;
 pub mod domain;
 pub mod download;
+pub mod hosts;
 pub mod process;
 pub mod stack;
 pub mod storage;

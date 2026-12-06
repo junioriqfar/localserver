@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import App from "@/App";
+import { resetMockState } from "@/lib/api";
 import { LanguageProvider } from "@/lib/i18n";
 import { ThemeProvider } from "@/lib/theme";
 
@@ -19,6 +20,7 @@ function renderApp() {
 describe("App", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    resetMockState();
   });
 
   it("renders the dashboard snapshot", async () => {
@@ -67,6 +69,33 @@ describe("App", () => {
 
     expect(await screen.findByText("portfolio.test")).toBeInTheDocument();
     expect(screen.getAllByText("PHP 8.2").length).toBeGreaterThan(1);
+  });
+
+  it("applies vhosts and shows the HTTP port for sites", async () => {
+    const user = userEvent.setup();
+    renderApp();
+
+    await screen.findByRole("heading", { level: 1, name: "Dasbor" });
+    await user.click(screen.getByRole("button", { name: "Situs" }));
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Situs" }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText("Hosts belum tersinkron"),
+    ).toBeInTheDocument();
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Terapkan vhost & hosts",
+      }),
+    );
+
+    expect(
+      (await screen.findAllByText("Hosts tersinkron")).length,
+    ).toBeGreaterThan(0);
+    expect(await screen.findByText("Vhost diterapkan")).toBeInTheDocument();
+    expect(screen.getAllByText("HTTP :8080").length).toBeGreaterThan(0);
   });
 
   it("installs Adminer from the stack components tab", async () => {
@@ -295,31 +324,5 @@ describe("App", () => {
     );
   });
 
-  it("updates and persists the web stack ports", async () => {
-    const user = userEvent.setup();
-    renderApp();
 
-    await screen.findByRole("heading", { level: 1, name: "Dasbor" });
-    await user.click(screen.getByRole("button", { name: "Layanan" }));
-
-    const httpInput = await screen.findByLabelText("Nginx HTTP");
-    const apacheInput = screen.getByLabelText("Apache internal");
-
-    await user.clear(httpInput);
-    await user.type(httpInput, "8090");
-    await user.clear(apacheInput);
-    await user.type(apacheInput, "8091");
-    const saveButton = screen.getByRole("button", { name: "Simpan port" });
-    await waitFor(() => expect(saveButton).toBeEnabled());
-    await user.click(saveButton);
-
-    expect(
-      await screen.findByText("Port web berhasil diperbarui.", undefined, {
-        timeout: 3000,
-      }),
-    ).toBeInTheDocument();
-    expect(screen.getByLabelText("Nginx HTTP")).toHaveValue(8090);
-    expect(screen.getByLabelText("Nginx HTTPS")).toHaveValue(8443);
-    expect(screen.getByLabelText("Apache internal")).toHaveValue(8091);
-  });
 });

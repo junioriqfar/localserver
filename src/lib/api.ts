@@ -19,6 +19,8 @@ import type {
   WebServiceInfo,
   WebServiceKind,
   WebStatus,
+  VhostStatus,
+  VhostSyncResult,
 } from "@/lib/types";
 
 function clone<T>(value: T): T {
@@ -30,11 +32,11 @@ function isTauriRuntime(): boolean {
 }
 
 let mockSnapshot: AppSnapshot = {
-  version: "0.0.9",
+  version: "0.0.10",
   dataDir: "data",
   tld: "test",
-  httpPort: 80,
-  httpsPort: 443,
+  httpPort: 8080,
+  httpsPort: 8443,
   phpVersions: ["8.2", "8.3", "8.4"],
   services: [
     {
@@ -90,6 +92,8 @@ let mockSnapshot: AppSnapshot = {
     },
   ],
 };
+
+let mockVhostHostsSynced = false;
 
 let mockStackCatalog: StackCatalog = {
   components: [
@@ -216,6 +220,31 @@ let mockWebStatus: WebStatus = {
   ],
 };
 
+const initialMockSnapshot = clone(mockSnapshot);
+const initialMockStackCatalog = clone(mockStackCatalog);
+const initialMockDatabaseStatus = clone(mockDatabaseStatus);
+const initialMockWebStatus = clone(mockWebStatus);
+
+export function resetMockState() {
+  if (isTauriRuntime()) {
+    return;
+  }
+  mockSnapshot = clone(initialMockSnapshot);
+  mockVhostHostsSynced = false;
+  mockStackCatalog = clone(initialMockStackCatalog);
+  mockDatabaseStatus = clone(initialMockDatabaseStatus);
+  mockProvisioning = { mysql: [], postgres: [] };
+  mockWebStatus = clone(initialMockWebStatus);
+}
+
+function mockVhostDomains(): string[] {
+  return mockSnapshot.sites
+    .filter((site) => site.webServer === "nginx")
+    .map((site) =>
+      site.domain.endsWith(".test") ? site.domain : siteDomain(site.name, "test"),
+    );
+}
+
 function validateDatabaseIdentifier(value: string): boolean {
   return /^[a-z_][a-z0-9_]{0,62}$/.test(value);
 }
@@ -315,6 +344,9 @@ export async function addSite(input: NewSiteInput): Promise<AppSnapshot> {
       ssl: true,
     };
     mockSnapshot = { ...mockSnapshot, sites: [...mockSnapshot.sites, site] };
+    if (site.webServer === "nginx") {
+      mockVhostHostsSynced = false;
+    }
     return clone(mockSnapshot);
   }
   return invoke<AppSnapshot>("add_site", { input });
@@ -322,10 +354,14 @@ export async function addSite(input: NewSiteInput): Promise<AppSnapshot> {
 
 export async function removeSite(id: string): Promise<AppSnapshot> {
   if (!isTauriRuntime()) {
+    const removed = mockSnapshot.sites.find((site) => site.id === id);
     mockSnapshot = {
       ...mockSnapshot,
       sites: mockSnapshot.sites.filter((site) => site.id !== id),
     };
+    if (removed?.webServer === "nginx") {
+      mockVhostHostsSynced = false;
+    }
     return clone(mockSnapshot);
   }
   return invoke<AppSnapshot>("remove_site", { id });
@@ -347,6 +383,35 @@ export async function setService(
     action === "start" ? "start_service" : "stop_service",
     { id },
   );
+}
+
+export async function getVhostStatus(): Promise<VhostStatus> {
+  if (!isTauriRuntime()) {
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    return clone({
+      domains: mockVhostDomains(),
+      hostsSynced: mockVhostHostsSynced,
+      nginxRunning: mockWebStatus.nginx.status === "running",
+      httpPort: mockWebStatus.nginx.port,
+    });
+  }
+  return invoke<VhostStatus>("get_vhost_status");
+}
+
+export async function syncVhosts(): Promise<VhostSyncResult> {
+  if (!isTauriRuntime()) {
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    const domains = mockVhostDomains();
+    mockVhostHostsSynced = true;
+    return clone({
+      domains,
+      hostsSynced: true,
+      sitesAdded: 0,
+      nginxRestarted: false,
+      message: `${domains.length} vhost(s) synced`,
+    });
+  }
+  return invoke<VhostSyncResult>("sync_vhosts");
 }
 
 export async function openSite(url: string): Promise<void> {

@@ -2,7 +2,52 @@ mod commands;
 mod state;
 mod tray;
 
+use std::path::Path;
+
 use tauri::Manager;
+
+pub fn run_cli_helper_if_requested() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    let Some(index) = args.iter().position(|arg| arg == "--hosts-sync") else {
+        return false;
+    };
+
+    if let (Some(request), Some(result)) = (args.get(index + 1), args.get(index + 2)) {
+        let outcome = run_hosts_sync_helper(Path::new(request));
+        let _ = localserver_core::storage::save_json(Path::new(result), &outcome);
+    }
+
+    true
+}
+
+fn run_hosts_sync_helper(request_path: &Path) -> localserver_core::hosts::HostsSyncResult {
+    let request: localserver_core::hosts::HostsSyncRequest =
+        match localserver_core::storage::load_json(request_path) {
+            Some(request) => request,
+            None => {
+                return localserver_core::hosts::HostsSyncResult {
+                    ok: false,
+                    count: 0,
+                    message: format!(
+                        "failed to read hosts sync request from {}",
+                        request_path.display()
+                    ),
+                };
+            }
+        };
+
+    match localserver_core::hosts::sync_hosts(
+        &localserver_core::hosts::hosts_path(),
+        &request.domains,
+    ) {
+        Ok(result) => result,
+        Err(message) => localserver_core::hosts::HostsSyncResult {
+            ok: false,
+            count: 0,
+            message,
+        },
+    }
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -43,6 +88,8 @@ pub fn run() {
             commands::get_database_provisioning,
             commands::create_database,
             commands::get_web_status,
+            commands::get_vhost_status,
+            commands::sync_vhosts,
             commands::start_web_service,
             commands::stop_web_service,
             commands::get_web_log,

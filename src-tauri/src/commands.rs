@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::state::{AppSnapshot, AppState};
+use crate::state::{AppSnapshot, AppState, VhostStatus, VhostSyncResult};
 use localserver_core::database::{
     DatabaseKind, DatabaseProvisioning, DatabaseStatus,
     initialize_database as initialize_database_core,
@@ -272,6 +272,18 @@ pub async fn create_database(
 #[tauri::command]
 pub fn get_web_status(state: State<'_, AppState>) -> Result<WebStatus, String> {
     Ok(state.web_status())
+}
+
+#[tauri::command]
+pub fn get_vhost_status(state: State<'_, AppState>) -> Result<VhostStatus, String> {
+    state.get_vhost_status()
+}
+
+#[tauri::command]
+pub async fn sync_vhosts(app: AppHandle) -> Result<VhostSyncResult, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().sync_vhosts())
+        .await
+        .map_err(|error| format!("vhost sync task failed: {error}"))?
 }
 
 #[tauri::command]

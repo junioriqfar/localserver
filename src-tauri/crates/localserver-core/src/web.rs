@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -11,6 +12,8 @@ use crate::domain::service::ServiceStatus;
 use crate::download::ComponentKind;
 use crate::process::{CommandSpec, ServiceProcessSpec};
 use crate::stack::component_dir;
+
+pub use crate::domain::site::scan_wwwroot;
 
 pub const WEB_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 pub const PHP_STOP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -60,6 +63,13 @@ pub struct WebServiceInfo {
     pub https_port: Option<u16>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VhostSite {
+    pub domain: String,
+    pub root: PathBuf,
+    pub php_pool_port: Option<u16>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PhpPoolInfo {
@@ -89,6 +99,9 @@ pub enum WebError {
         version: String,
         path: PathBuf,
     },
+    InvalidConfig {
+        message: String,
+    },
 }
 
 impl fmt::Display for WebError {
@@ -109,6 +122,9 @@ impl fmt::Display for WebError {
                 "{kind} {version} is not installed: missing {}",
                 path.display()
             ),
+            Self::InvalidConfig { message } => {
+                write!(formatter, "web configuration is invalid: {message}")
+            }
         }
     }
 }
@@ -117,7 +133,7 @@ impl std::error::Error for WebError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io { source, .. } => Some(source),
-            Self::MissingComponent { .. } => None,
+            Self::MissingComponent { .. } | Self::InvalidConfig { .. } => None,
         }
     }
 }
@@ -187,6 +203,46 @@ pub fn write_nginx_config(
     php_pool_port: Option<u16>,
     www_dir: &Path,
 ) -> Result<PathBuf, WebError> {
+    write_nginx_config_with_sites(
+        component_root,
+        data_root,
+        http_port,
+        php_pool_port,
+        www_dir,
+        &[],
+    )
+}
+
+pub fn write_nginx_vhost_config(
+    component_root: &Path,
+    data_root: &Path,
+    http_port: u16,
+    sites: &[VhostSite],
+) -> Result<PathBuf, WebError> {
+    validate_vhost_domains(sites)?;
+    let www_dir = default_www_dir(data_root);
+    let default_php_pool = stack_root_for_component(component_root)
+        .and_then(highest_installed_php)
+        .map(|version| php_pool_port(&version));
+
+    write_nginx_config_with_sites(
+        component_root,
+        data_root,
+        http_port,
+        default_php_pool,
+        &www_dir,
+        sites,
+    )
+}
+
+fn write_nginx_config_with_sites(
+    component_root: &Path,
+    data_root: &Path,
+    http_port: u16,
+    default_php_pool: Option<u16>,
+    www_dir: &Path,
+    sites: &[VhostSite],
+) -> Result<PathBuf, WebError> {
     let nginx_dir = data_root.join("nginx");
     fs::create_dir_all(&nginx_dir).map_err(io_error("creating the Nginx directory"))?;
     fs::create_dir_all(data_root.join("logs")).map_err(io_error("creating the log directory"))?;
@@ -214,19 +270,87 @@ pub fn write_nginx_config(
     let uwsgi = quoted_path(&nginx_dir.join("uwsgi_temp"));
     let scgi = quoted_path(&nginx_dir.join("scgi_temp"));
 
-    let php_location = match php_pool_port {
-        Some(port) => format!(
-            "\n        location ~ \\.php$ {{\n            include {fastcgi_params};\n            fastcgi_pass 127.0.0.1:{port};\n            fastcgi_index index.php;\n            fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n        }}"
-        ),
-        None => String::new(),
-    };
-
-    let contents = format!(
-        "worker_processes 1;\nerror_log {error_log} notice;\npid {pid};\n\nevents {{\n    worker_connections 1024;\n}}\n\nhttp {{\n    include {mime_types};\n    default_type application/octet-stream;\n    access_log {access_log};\n    sendfile on;\n    keepalive_timeout 65;\n    client_body_temp_path {client_body};\n    proxy_temp_path {proxy};\n    fastcgi_temp_path {fastcgi};\n    uwsgi_temp_path {uwsgi};\n    scgi_temp_path {scgi};\n\n    server {{\n        listen 127.0.0.1:{http_port};\n        server_name localhost;\n        root {root};\n        index index.php index.html index.htm;\n\n        location / {{\n            try_files $uri $uri/ =404;\n        }}\n{php_location}\n    }}\n}}\n"
+    let mut contents = format!(
+        "worker_processes 1;\nerror_log {error_log} notice;\npid {pid};\n\nevents {{\n    worker_connections 1024;\n}}\n\nhttp {{\n    include {mime_types};\n    default_type application/octet-stream;\n    access_log {access_log};\n    sendfile on;\n    keepalive_timeout 65;\n    client_body_temp_path {client_body};\n    proxy_temp_path {proxy};\n    fastcgi_temp_path {fastcgi};\n    uwsgi_temp_path {uwsgi};\n    scgi_temp_path {scgi};\n"
     );
+
+    contents.push_str(&nginx_server_block(
+        http_port,
+        "localhost",
+        &root,
+        default_php_pool.map(|port| nginx_php_location(&fastcgi_params, port)),
+    ));
+
+    for site in sites {
+        contents.push_str(&nginx_server_block(
+            http_port,
+            &site.domain,
+            &quoted_path(&site.root),
+            site.php_pool_port
+                .map(|port| nginx_php_location(&fastcgi_params, port)),
+        ));
+    }
+
+    contents.push_str("}\n");
 
     fs::write(&config_path, contents).map_err(io_error("writing nginx.conf"))?;
     Ok(config_path)
+}
+
+fn nginx_server_block(
+    http_port: u16,
+    server_name: &str,
+    root: &str,
+    php_location: Option<String>,
+) -> String {
+    let php_location = php_location.unwrap_or_default();
+    format!(
+        "\n    server {{\n        listen 127.0.0.1:{http_port};\n        server_name {server_name};\n        root {root};\n        index index.php index.html index.htm;\n\n        location / {{\n            try_files $uri $uri/ =404;\n        }}\n{php_location}    }}\n"
+    )
+}
+
+fn nginx_php_location(fastcgi_params: &str, port: u16) -> String {
+    format!(
+        "\n        location ~ \\.php$ {{\n            include {fastcgi_params};\n            fastcgi_pass 127.0.0.1:{port};\n            fastcgi_index index.php;\n            fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n        }}\n"
+    )
+}
+
+fn validate_vhost_domains(sites: &[VhostSite]) -> Result<(), WebError> {
+    let mut seen = HashSet::new();
+
+    for site in sites {
+        let domain = site.domain.trim();
+        let valid = !domain.is_empty()
+            && domain.len() <= 253
+            && domain.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-' || byte == b'_'
+            });
+
+        if !valid {
+            return Err(WebError::InvalidConfig {
+                message: format!("invalid vhost domain: {}", site.domain),
+            });
+        }
+
+        if !seen.insert(domain.to_ascii_lowercase()) {
+            return Err(WebError::InvalidConfig {
+                message: format!("duplicate vhost domain: {domain}"),
+            });
+        }
+    }
+
+    Ok(())
+}
+
+fn default_www_dir(data_root: &Path) -> PathBuf {
+    data_root
+        .parent()
+        .map(|parent| parent.join("www"))
+        .unwrap_or_else(|| data_root.join("www"))
+}
+
+fn stack_root_for_component(component_root: &Path) -> Option<&Path> {
+    component_root.parent()?.parent()
 }
 
 pub fn write_apache_config(
@@ -555,6 +679,21 @@ pub fn installed_version(
         .map(|component| component.version.clone()))
 }
 
+pub fn php_pool_for_minor(stack_root: &Path, minor: &str) -> Option<u16> {
+    let manifest = crate::download::embedded_manifest().ok()?;
+
+    manifest
+        .components
+        .iter()
+        .filter(|component| {
+            component.kind == ComponentKind::Php
+                && crate::stack::is_installed(stack_root, component)
+                && php_minor(&component.version) == minor
+        })
+        .max_by(|left, right| version_key(&left.version).cmp(&version_key(&right.version)))
+        .map(|component| php_pool_port(&component.version))
+}
+
 pub fn highest_installed_php(stack_root: &Path) -> Option<String> {
     let manifest = crate::download::embedded_manifest().ok()?;
 
@@ -673,6 +812,70 @@ mod tests {
         assert!(contents.contains("listen 127.0.0.1:8180;"));
         assert!(!contents.contains("fastcgi_pass"));
         assert!(!contents.contains("location ~ \\.php"));
+    }
+
+    #[test]
+    fn writes_nginx_vhost_config_with_site_server_blocks() {
+        let stack = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let app_root = tempfile::tempdir().unwrap();
+        let static_root = tempfile::tempdir().unwrap();
+        let root = stack.path().join("nginx").join("1.30.8");
+        fs::create_dir_all(root.join("conf")).unwrap();
+        fs::write(root.join("conf").join("mime.types"), b"").unwrap();
+        fs::write(root.join("conf").join("fastcgi_params"), b"").unwrap();
+
+        let sites = [
+            VhostSite {
+                domain: "app.test".to_string(),
+                root: app_root.path().to_path_buf(),
+                php_pool_port: Some(9001),
+            },
+            VhostSite {
+                domain: "static.test".to_string(),
+                root: static_root.path().to_path_buf(),
+                php_pool_port: None,
+            },
+        ];
+
+        let path = write_nginx_vhost_config(&root, data.path(), 8080, &sites).unwrap();
+        assert_eq!(path, data.path().join("nginx").join("nginx.conf"));
+
+        let contents = fs::read_to_string(&path).unwrap();
+        assert!(contents.contains("server_name localhost;"));
+        assert!(contents.contains("server_name app.test;"));
+        assert!(contents.contains("server_name static.test;"));
+        assert!(contents.contains(&format!(
+            "root \"{}\";",
+            forward(&data.path().parent().unwrap().join("www"))
+        )));
+        assert!(contents.contains(&format!("root \"{}\";", forward(app_root.path()))));
+        assert!(contents.contains(&format!("root \"{}\";", forward(static_root.path()))));
+        assert!(contents.contains("fastcgi_pass 127.0.0.1:9001;"));
+        assert_eq!(contents.matches("fastcgi_pass").count(), 1);
+        assert_eq!(contents.matches("try_files $uri $uri/ =404;").count(), 3);
+        assert_eq!(contents.matches("server_name ").count(), 3);
+
+        let duplicate = [&sites[0], &sites[0]];
+        let duplicate: Vec<VhostSite> = duplicate.iter().map(|site| (*site).clone()).collect();
+        let error = write_nginx_vhost_config(&root, data.path(), 8080, &duplicate).unwrap_err();
+        assert!(matches!(error, WebError::InvalidConfig { .. }));
+    }
+
+    #[test]
+    fn maps_installed_php_minors_to_pool_ports() {
+        let stack = tempfile::tempdir().unwrap();
+        let php84 = stack.path().join("php").join("8.4.28");
+        fs::create_dir_all(&php84).unwrap();
+        fs::write(php84.join("php-cgi.exe"), b"").unwrap();
+
+        assert_eq!(php_pool_for_minor(stack.path(), "8.4"), Some(9001));
+        assert_eq!(php_pool_for_minor(stack.path(), "8.3"), None);
+
+        let php83 = stack.path().join("php").join("8.3.37");
+        fs::create_dir_all(&php83).unwrap();
+        fs::write(php83.join("php-cgi.exe"), b"").unwrap();
+        assert_eq!(php_pool_for_minor(stack.path(), "8.3"), Some(9002));
     }
 
     #[test]
@@ -898,6 +1101,50 @@ mod tests {
         }
     }
 
+    fn http_get(port: u16, path: &str, host: Option<&str>) -> String {
+        use std::io::{Read, Write};
+        use std::net::TcpStream;
+
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let host = host.unwrap_or("127.0.0.1");
+        write!(
+            stream,
+            "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    }
+
+    struct LocalFileDownloader {
+        directory: PathBuf,
+    }
+
+    impl crate::download::Downloader for LocalFileDownloader {
+        fn download(
+            &self,
+            url: &str,
+            destination: &Path,
+            on_progress: &mut dyn FnMut(crate::download::DownloadProgress),
+        ) -> Result<(), crate::download::DownloadError> {
+            let file_name = url.rsplit('/').next().unwrap_or_default();
+            let source = self.directory.join(file_name);
+            let bytes = fs::read(&source).map_err(crate::download::DownloadError::Io)?;
+            on_progress(crate::download::DownloadProgress {
+                downloaded: bytes.len() as u64,
+                total: Some(bytes.len() as u64),
+            });
+            fs::write(destination, bytes).map_err(crate::download::DownloadError::Io)
+        }
+    }
+
     #[test]
     #[ignore = "downloads PHP, Nginx, and Apache from upstream; run manually with --ignored"]
     fn starts_web_stack_from_upstream() {
@@ -909,7 +1156,13 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let www = tempfile::tempdir().unwrap();
         let manifest = embedded_manifest().unwrap();
-        let downloader = HttpDownloader::new();
+        let downloader: Box<dyn crate::download::Downloader> =
+            match std::env::var_os("LOCALSERVER_TEST_ARCHIVE_DIR") {
+                Some(directory) => Box::new(LocalFileDownloader {
+                    directory: PathBuf::from(directory),
+                }),
+                None => Box::new(HttpDownloader::new()),
+            };
 
         for (kind, version) in [
             (ComponentKind::Php, "8.4.28"),
@@ -921,7 +1174,7 @@ mod tests {
                 kind,
                 version,
                 stack.path(),
-                &downloader,
+                downloader.as_ref(),
                 &mut |_| {},
             )
             .unwrap();
@@ -930,6 +1183,9 @@ mod tests {
 
         fs::write(www.path().join("index.php"), "<?php echo \"nginx-php-ok\";").unwrap();
         fs::write(www.path().join("index.html"), "apache-ok").unwrap();
+        let site_root = www.path().join("app");
+        fs::create_dir_all(&site_root).unwrap();
+        fs::write(site_root.join("index.php"), "<?php echo \"vhost-ok\";").unwrap();
 
         let reserved = [80, 443, 3306, 5432];
         let nginx_port = free_port(&reserved);
@@ -945,14 +1201,13 @@ mod tests {
         wait_for_port(php_port);
 
         let nginx_root = stack.path().join("nginx").join("1.30.8");
-        let nginx_config = write_nginx_config(
-            &nginx_root,
-            data.path(),
-            nginx_port,
-            Some(php_port),
-            www.path(),
-        )
-        .unwrap();
+        let vhosts = [VhostSite {
+            domain: "site.test".to_string(),
+            root: site_root,
+            php_pool_port: Some(php_port),
+        }];
+        let nginx_config =
+            write_nginx_vhost_config(&nginx_root, data.path(), nginx_port, &vhosts).unwrap();
         let nginx_spec =
             nginx_service_spec(stack.path(), data.path(), "1.30.8", &nginx_config).unwrap();
         let nginx = ProcessSupervisor::new(nginx_spec).with_stop_timeout(WEB_STOP_TIMEOUT);
@@ -968,17 +1223,28 @@ mod tests {
         apache.start().unwrap();
         wait_for_port(apache_port);
 
-        let mut response = ureq::get(&format!("http://127.0.0.1:{nginx_port}/index.php"))
-            .call()
-            .unwrap();
-        let body = response.body_mut().read_to_string().unwrap();
-        assert!(body.contains("nginx-php-ok"), "unexpected body: {body}");
+        let nginx_response = http_get(nginx_port, "/", Some("site.test"));
+        let nginx_log = fs::read_to_string(web_log_path(data.path(), WebServiceKind::Nginx, None))
+            .unwrap_or_default();
+        let php_log = fs::read_to_string(web_log_path(
+            data.path(),
+            WebServiceKind::Php,
+            Some("8.4.28"),
+        ))
+        .unwrap_or_default();
+        assert!(
+            nginx_response.contains("vhost-ok"),
+            "unexpected nginx response: {nginx_response}\nnginx log:\n{nginx_log}\nphp log:\n{php_log}"
+        );
 
-        let mut response = ureq::get(&format!("http://127.0.0.1:{apache_port}/index.html"))
-            .call()
-            .unwrap();
-        let body = response.body_mut().read_to_string().unwrap();
-        assert!(body.contains("apache-ok"), "unexpected body: {body}");
+        let apache_response = http_get(apache_port, "/index.html", None);
+        let apache_log =
+            fs::read_to_string(web_log_path(data.path(), WebServiceKind::Apache, None))
+                .unwrap_or_default();
+        assert!(
+            apache_response.contains("apache-ok"),
+            "unexpected apache response: {apache_response}\napache log:\n{apache_log}"
+        );
 
         for path in [
             web_log_path(data.path(), WebServiceKind::Nginx, None),

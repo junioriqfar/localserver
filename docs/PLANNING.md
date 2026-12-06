@@ -1,6 +1,6 @@
 # Localserver — Planning
 
-> Status: **v0.0.9 — web stack Nginx/Apache/PHP-CGI + port editor**, 2026-12-06.
+> Status: **v0.0.10 — Nginx vhost + hosts helper UAC**, 2026-12-06.
 > Dokumen ini adalah sumber kebenaran untuk scope, arsitektur, dan roadmap.
 > Setiap perubahan kode wajib memperbarui bagian terkait dan menambah entri di
 > [`HISTORY.md`](./HISTORY.md).
@@ -46,6 +46,8 @@ Prinsip:
 | Kredensial DB | Password acak 32 hex, disimpan di `data/credentials.json` |
 | Port DB | Default 3306/5432; dapat diubah dari UI dengan deteksi bentrok |
 | Provisioning DB | User default = nama database; password acak 32 hex; akses lokal |
+| Vhost | Auto `<nama>.test` dari folder wwwroot; Nginx vhost; Apache vhost menyusul |
+| Hosts | One-shot helper elevated (UAC) dengan validasi domain `.test` |
 | Lisensi | MIT |
 | Versioning | Baseline 0.0.1; setiap perubahan menaikkan patch (0.0.2, 0.0.3, dst.) |
 
@@ -235,12 +237,20 @@ Catatan riset:
 
 ### 4.8 Vhost engine
 
-- Scan folder level-1 di `www/`; sanitasi nama; buat record site.
-- Generate blok Nginx per site; site Apache mendapat `proxy_pass` ke 8081 dan
-  vhost Apache terpisah.
-- Tulis hosts entry, reload Nginx (`nginx -s reload`) dan Apache bila berubah.
+- Scan folder level-1 di `www/`; sanitasi nama; tambahkan site baru dengan
+  Nginx + PHP minor terbaru. Site Apache dilewati dengan catatan (vhost Apache
+  menyusul).
+- Generate Nginx server block per site: `server_name <domain>`, root
+  `www/<name>`, FastCGI pool sesuai versi PHP site.
+- Hosts: blok bertag `# Localserver begin` / `# Localserver end`, backup,
+  dan flush DNS.
+- Helper elevated one-shot (UAC) menerima request domain tervalidasi `.test`;
+  app utama tidak menulis hosts tanpa elevasi.
+- Apply vhost: scan sites, generate config, sync hosts via helper, restart
+  Nginx bila sedang berjalan.
+- Site disajikan lewat HTTP port tinggi (default 8080); SSL/HTTPS menyusul.
 - Konfigurasi dihasilkan dari template Rust, bukan diedit manual.
-- `sites.json` menyimpan preferensi site (PHP, server, SSL).
+- `sites.json` menyimpan preferensi site.
 
 ### 4.9 Data dan konfigurasi
 
@@ -254,6 +264,8 @@ Saat ini:
 - `data/nginx/`, `data/apache/`, `data/php/<versi>/`: generated config web.
 - `data/credentials.json`: kredensial admin acak MySQL/PostgreSQL (plaintext lokal).
 - `data/databases.json`: database/user aplikasi hasil provisioning + password.
+- `data/hosts-sync-request.json` + `hosts-sync-result.json`: payload helper UAC.
+- `C:\Windows\System32\drivers\etc\hosts.localserver.bak`: backup hosts saat sync.
 - `data/logs/`: log database, Nginx, Apache, PHP-CGI, access log.
 - `localStorage`: preferensi UI (`language`, `theme`).
 
@@ -271,8 +283,8 @@ Menyusul (M1/M2):
   dan progress layanan.
 - Dashboard: statistik layanan/site/PHP/SSL, status service, daftar site,
   ringkasan environment.
-- Sites: tambah site (Select PHP/server), buka browser, dialog konfirmasi
-  hapus, indikator PHP/server/SSL.
+- Sites: tambah site, vhost & hosts card (apply via UAC), buka browser lewat
+  `http://<domain>:<port>`, dialog konfirmasi hapus, indikator PHP/server/HTTP.
 - Services: tab Web Stack (Nginx/Apache/PHP-CGI: start/stop, status/PID,
   health, port editor, dialog log) dan tab Komponen (katalog lengkap Adminer,
   Nginx, Apache, PHP 8.2/8.3/8.4, MySQL, PostgreSQL; install + progress).
@@ -325,10 +337,12 @@ Menyusul (M1/M2):
 
 ### M2 — Vhost + elevasi
 
-- [ ] Scan `www/` + sinkronisasi `sites.json`.
-- [ ] Generator config Nginx/Apache.
-- [ ] Helper elevated (named pipe) untuk hosts.
-- [ ] Reload aman dan rollback bila config invalid.
+- [x] Scan `www/` + sinkronisasi `sites.json`.
+- [x] Generator config Nginx per site + FastCGI pool per versi PHP.
+- [x] Helper elevated one-shot untuk hosts via UAC + validasi domain `.test`.
+- [x] Status vhost/hosts, restart Nginx untuk apply config.
+- [ ] Generator vhost Apache per site.
+- [ ] Rollback aman bila config invalid dan sinkronisasi hosts saat site dihapus.
 
 ### M3 — SSL + Adminer
 
@@ -353,15 +367,16 @@ tunnel.
 
 ### 6.1 Yang sudah ada
 
-Frontend (Vitest + Testing Library, 21 test):
+Frontend (Vitest + Testing Library, 23 test):
 
 - `src/lib/i18n.test.ts` — terjemahan ID/EN + interpolasi.
 - `src/lib/sites.test.ts` — normalisasi/validasi nama site dan domain.
-- `src/test/app.test.tsx` — render dashboard, ganti bahasa, tambah site,
-  install Adminer, inisialisasi MySQL, lifecycle PostgreSQL, provisioning
-  PostgreSQL, start/stop + log Nginx, serta update port Web Stack.
+- `src/lib/api.test.ts` — persistensi port web + validasi bentrok mock.
+- `src/test/app.test.tsx` — dashboard, bahasa, tambah site, Adminer,
+  MySQL init, lifecycle/provisioning PostgreSQL, Nginx start/stop/log,
+  dan apply vhost/hosts (mock UAC).
 
-Rust (`cargo test --workspace`, 92 core + 5 app + 5 ignored):
+Rust (`cargo test --workspace`, 100 core + 6 app + 5 ignored):
 
 - Core `config` / `domain` — default port/TLD, serialisasi camelCase, daftar
   PHP, normalisasi/validasi nama site, kelengkapan service.
@@ -379,8 +394,11 @@ Rust (`cargo test --workspace`, 92 core + 5 app + 5 ignored):
   sementara, validasi identifier, reserved `root`/`postgres`), dan init +
   start/stop + provisioning nyata lewat test ignored.
 - Core `web` — generator php.ini, nginx.conf, rewrite httpd.conf, spec
-  Nginx/Apache/PHP-CGI, health TCP, log path, port editor validation, dan
-  test HTTP nyata Nginx→PHP + Apache lewat test ignored.
+  Nginx/Apache/PHP-CGI, health TCP, log path, port editor validation,
+  Nginx vhost per site, dan test HTTP nyata Nginx→PHP + Apache lewat test
+  ignored.
+- Core `hosts` — blok hosts bertag, backup, validasi domain `.test`,
+  deteksi sync/stale, dan helper mode `--hosts-sync` (UAC one-shot).
 - Test ignored `installs_adminer_from_upstream` — unduhan nyata Adminer dari
   GitHub + verifikasi checksum + file hasil install; dijalankan manual dan
   lulus.
@@ -395,26 +413,30 @@ Rust (`cargo test --workspace`, 92 core + 5 app + 5 ignored):
   pada port bebas, start + health + log, provisioning database/user, query
   sebagai user baru, lalu stop; lulus dalam 619 detik.
 - Test ignored `starts_web_stack_from_upstream` — install PHP 8.4, Nginx, dan
-  Apache; start PHP-CGI pool + Nginx + Apache di port bebas; HTTP GET
-  `index.php` lewat Nginx (hasil `nginx-php-ok`) dan `index.html` lewat Apache
-  (hasil `apache-ok`); stop; lulus dalam 61 detik.
+  Apache; start PHP-CGI + Nginx + Apache di port bebas; HTTP GET dengan
+  `Host: site.test` ke Nginx (hasil `vhost-ok`) dan `index.html` ke Apache
+  (hasil `apache-ok`); stop. Mode arsip lokal lulus 23 detik; mode live
+  upstream gagal karena TLS `UnknownIssuer` di jaringan saat itu.
+- Helper mode `localserver.exe --hosts-sync` diuji non-elevated: gagal menulis
+  hosts (Access denied) dan menulis result JSON dengan benar; jalur sukses
+  UAC perlu verifikasi manual.
 
-### 6.2 Status verifikasi (2026-12-06, v0.0.9)
+### 6.2 Status verifikasi (2026-12-06, v0.0.10)
 
 | Pemeriksaan | Hasil |
 | --- | --- |
-| `npm run check` | Lulus; typecheck + 21/21 test + build |
-| `npm run build` | Lulus; 526,53 kB JS (gzip 153,78 kB), 69,55 kB CSS (gzip 11,89 kB); warning chunk >500 kB |
-| `cargo test --workspace` | Lulus, 92 core + 5 app test (5 ignored) |
+| `npm run check` | Lulus; typecheck + 23/23 test + build |
+| `npm run build` | Lulus; 533,23 kB JS (gzip 155,11 kB), 69,96 kB CSS (gzip 11,95 kB); warning chunk >500 kB |
+| `cargo test --workspace` | Lulus, 100 core + 6 app test (5 ignored) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Lulus |
 | `cargo build --workspace` | Lulus |
 | `cargo test -p localserver-core installs_databases_from_upstream -- --ignored` | Lulus; install + init + start + provisioning + akses user + stop nyata (619 detik) |
-| `cargo test -p localserver-core starts_web_stack_from_upstream -- --ignored` | Lulus; PHP-CGI + Nginx + Apache HTTP GET nyata (61 detik) |
-| `npm run tauri build -- --no-bundle` | Lulus; `localserver.exe` v0.0.9 |
+| `cargo test -p localserver-core starts_web_stack_from_upstream -- --ignored` (arsip lokal) | Lulus; vhost Nginx→PHP + Apache HTTP GET nyata (23 detik) |
+| `npm run tauri build -- --no-bundle` | Lulus; `localserver.exe` v0.0.10 |
 | Smoke test runtime | Lulus; window "Localserver", single-instance menolak instance kedua |
 | Visual check | Dashboard via Edge headless; tab Komponen memakai design system yang sama dan diuji Vitest |
-| `npm run version:bump` | Berhasil set 0.0.9 di semua manifest |
-| `.github/workflows/release.yml` | Auto-release portable zip + exe + SHA256SUMS; v0.0.8 terbit sukses |
+| `npm run version:bump` | Berhasil set 0.0.10 di semua manifest |
+| `.github/workflows/release.yml` | Auto-release portable zip + exe + SHA256SUMS; v0.0.9 terbit sukses |
 
 **Toolchain C++ (resolved 2026-12-06):** VS Installer menambahkan
 `Microsoft.VisualStudio.Component.VC.Tools.x86.x64` dan
@@ -426,8 +448,8 @@ mengonfirmasi komponen, `excpt.h` dan `lib/x64/msvcrt.lib` tersedia.
 - Test integrasi orchestrator untuk komponen arsip besar dengan fixture lokal.
 - Integration test generator config Nginx/Apache (snapshot string).
 - Test hosts block dan rollback.
-- Test web stack (Nginx/Apache/PHP-CGI) sudah ada; lanjut test vhost
-  generator, hosts helper, dan SSL.
+- Test vhost Nginx + hosts block sudah ada; lanjut test vhost Apache, SSL,
+  dan UAC helper sukses secara manual.
 - Smoke test manual untuk perubahan port saat service berhenti dan trust CA.
 - CI Windows: release workflow menjalankan frontend check, Rust test, build,
   packaging, dan publikasi GitHub Release.
@@ -453,6 +475,9 @@ npm run tauri build -- --no-bundle
 | UAC untuk hosts/CA/port | UX terganggu | Helper on-demand + allowlist IPC |
 | Port 80/443 butuh admin dan mudah bentrok | Service gagal start | Default port tinggi 8080/8443/8081 + editor UI; 80/443 + helper UAC menyusul |
 | Apache `-k shutdown` lambat | Stop bisa fallback force kill | Timeout 10 detik + force kill; log tetap tersedia |
+| Helper hosts UAC belum diuji otomatis | Sync hosts bisa gagal di rilis | Uji manual jalur UAC; result JSON + pesan error jelas |
+| Apache vhost belum ada | Site Apache belum bisa `.test` | Catatan di UI; vhost Apache patch berikutnya |
+| TLS upstream gagal di jaringan tertentu | Test live gagal | Mode arsip lokal untuk verifikasi vhost; live test tetap disediakan |
 | Port PHP-CGI tetap 9001-9003 | Bentrok bila port dipakai | Validasi bentrok dengan web/DB port; editor pool port menyusul |
 | MySQL GPL bila dibundel | Kewajiban lisensi | Unduh on-demand, sediakan notice bila bundling |
 | `caching_sha2_password` MySQL 8.4 | Klien lama gagal | Dokumentasi + opsi user auth |
@@ -538,8 +563,8 @@ Riset dilakukan 2026-12-06; verifikasi ulang versi sebelum implementasi.
 3. Apakah installer MSI/NSIS diperlukan di luar portable zip?
 4. Branding final (ikon awal sudah dibuat dari `public/localserver.svg`).
 5. Apakah auto-start memakai plugin Tauri `autostart` atau registry langsung.
-6. Prioritas 0.0.10: vhost generator + hosts helper, SSL lokal, atau
-   pemulihan status service setelah restart?
+6. Prioritas 0.0.11: Apache vhost + SSL lokal, atau pemulihan status
+   service setelah restart?
 
 ## 10. Protokol update dokumen
 

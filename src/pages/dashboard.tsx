@@ -10,7 +10,6 @@ import {
   Network,
   Plus,
   Server,
-  ShieldCheck,
   type LucideIcon,
 } from "lucide-react";
 
@@ -91,10 +90,10 @@ export function DashboardPage({ snapshot, onNavigate }: DashboardPageProps) {
           accent="bg-amber-500/10 text-amber-600 ring-amber-500/15 dark:text-amber-400"
         />
         <StatCard
-          label={t("dashboard.ssl")}
-          value={t("common.enabled")}
-          hint={t("dashboard.sslHint")}
-          icon={ShieldCheck}
+          label={t("dashboard.httpPort")}
+          value={snapshot.httpPort}
+          hint={t("dashboard.httpPortHint")}
+          icon={Network}
         />
       </div>
 
@@ -155,7 +154,7 @@ export function DashboardPage({ snapshot, onNavigate }: DashboardPageProps) {
                       aria-label={`${t("sites.open")}: ${site.domain}`}
                       onClick={() =>
                         void openSite(
-                          `${site.ssl ? "https" : "http"}://${site.domain}`,
+                          `http://${site.domain}:${snapshot.httpPort}`,
                         )
                       }
                       className="group h-auto w-full justify-between gap-2 rounded-lg px-2 py-2 text-left font-normal hover:bg-accent/60 [&_svg]:size-3.5"
@@ -169,8 +168,10 @@ export function DashboardPage({ snapshot, onNavigate }: DashboardPageProps) {
                         </p>
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
-                        <Badge variant={site.ssl ? "success" : "outline"}>
-                          {site.ssl ? t("sites.sslOn") : t("common.disabled")}
+                        <Badge variant="outline">
+                          {t("sites.httpBadge", {
+                            port: snapshot.httpPort,
+                          })}
                         </Badge>
                         <ExternalLink className="size-3.5 text-muted-foreground/0 transition-colors group-hover:text-muted-foreground" />
                       </div>

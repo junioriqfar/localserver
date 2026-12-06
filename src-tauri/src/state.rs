@@ -1,8 +1,10 @@
 use std::collections::HashMap;
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
@@ -15,19 +17,24 @@ use localserver_core::domain::service::{
     ServiceId, ServiceSnapshot, ServiceStatus, default_services,
 };
 use localserver_core::domain::site::{
-    NewSiteInput, Site, WebServer, normalize_site_name, site_domain,
+    NewSiteInput, Site, WebServer, normalize_site_name, scan_wwwroot, site_domain,
 };
 use localserver_core::download::{ComponentKind, embedded_manifest};
+use localserver_core::hosts::{self, HostsSyncRequest, HostsSyncResult as CoreHostsSyncResult};
 use localserver_core::process::{ProcessStatus, ProcessSupervisor};
 use localserver_core::stack::{component_dir, is_installed};
 use localserver_core::storage;
-use localserver_core::web::{self, PhpPoolInfo, WebServiceInfo, WebServiceKind, WebStatus};
+use localserver_core::web::{
+    self, PhpPoolInfo, VhostSite, WebServiceInfo, WebServiceKind, WebStatus,
+};
 
 const DATABASE_START_TIMEOUT: Duration = Duration::from_secs(30);
 const DATABASE_HEALTH_INTERVAL: Duration = Duration::from_millis(500);
 const LOG_TAIL_BYTES: usize = 4_000;
 const WEB_START_TIMEOUT: Duration = Duration::from_secs(30);
 const WEB_HEALTH_INTERVAL: Duration = Duration::from_millis(250);
+
+static VHOST_SYNC_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +48,42 @@ pub struct AppSnapshot {
     pub php_versions: Vec<String>,
     pub services: Vec<ServiceSnapshot>,
     pub sites: Vec<Site>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VhostStatus {
+    pub domains: Vec<String>,
+    pub hosts_synced: bool,
+    pub nginx_running: bool,
+    pub http_port: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VhostSyncResult {
+    pub domains: Vec<String>,
+    pub hosts_synced: bool,
+    pub sites_added: usize,
+    pub nginx_restarted: bool,
+    pub message: String,
+}
+
+struct VhostSyncGuard;
+
+impl VhostSyncGuard {
+    fn acquire() -> Result<Self, String> {
+        VHOST_SYNC_IN_PROGRESS
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .map(|_| Self)
+            .map_err(|_| "another vhost sync is already running".to_string())
+    }
+}
+
+impl Drop for VhostSyncGuard {
+    fn drop(&mut self) {
+        VHOST_SYNC_IN_PROGRESS.store(false, Ordering::SeqCst);
+    }
 }
 
 pub struct AppState {
@@ -144,7 +187,7 @@ impl AppState {
                 path: format!("www/{name}"),
                 php_version: input.php_version,
                 web_server: input.web_server,
-                ssl: true,
+                ssl: false,
             });
         }
 
@@ -630,6 +673,176 @@ impl AppState {
         }
     }
 
+    pub fn sync_sites_from_www(&self) -> Result<usize, String> {
+        self.sync_sites_from_www_dir(&storage::www_dir())
+    }
+
+    fn sync_sites_from_www_dir(&self, www_dir: &Path) -> Result<usize, String> {
+        let names = scan_wwwroot(www_dir);
+        if names.is_empty() {
+            return Ok(0);
+        }
+
+        let default_php = web::highest_installed_php(&storage::stack_dir())
+            .map(|version| web::php_minor(&version))
+            .unwrap_or_else(|| "8.4".to_string());
+        let mut added = 0;
+
+        {
+            let mut sites = self.sites.lock().map_err(|_| "site store is unavailable")?;
+            for name in names {
+                if sites.iter().any(|site| site.name == name) {
+                    continue;
+                }
+
+                sites.push(Site {
+                    id: name.clone(),
+                    name: name.clone(),
+                    domain: format!("{name}.test"),
+                    path: format!("www/{name}"),
+                    php_version: default_php.clone(),
+                    web_server: WebServer::Nginx,
+                    ssl: false,
+                });
+                added += 1;
+            }
+        }
+
+        if added > 0 {
+            self.persist_sites()?;
+        }
+
+        Ok(added)
+    }
+
+    fn nginx_vhost_sites(&self) -> Result<(Vec<VhostSite>, usize), String> {
+        let sites = self.sites.lock().map_err(|_| "site store is unavailable")?;
+        let stack_root = storage::stack_dir();
+        let portable_root = storage::portable_root();
+        let mut vhosts = Vec::new();
+        let mut apache = 0;
+
+        for site in sites.iter() {
+            if site.web_server == WebServer::Apache {
+                apache += 1;
+                continue;
+            }
+
+            let path = Path::new(&site.path);
+            let root = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                portable_root.join(path)
+            };
+
+            vhosts.push(VhostSite {
+                domain: site.domain.clone(),
+                root,
+                php_pool_port: web::php_pool_for_minor(&stack_root, &site.php_version),
+            });
+        }
+
+        Ok((vhosts, apache))
+    }
+
+    fn nginx_is_running(&self) -> bool {
+        let Ok(supervisors) = self.web.lock() else {
+            return false;
+        };
+        supervisor_is_running(supervisors.nginx.as_deref())
+    }
+
+    pub fn get_vhost_status(&self) -> Result<VhostStatus, String> {
+        self.sync_sites_from_www()?;
+        let (vhosts, _) = self.nginx_vhost_sites()?;
+        let domains = domains_from_vhosts(&vhosts);
+        let http_port = self
+            .config
+            .lock()
+            .map(|config| config.http_port)
+            .unwrap_or_else(|_| AppConfig::default().http_port);
+
+        Ok(VhostStatus {
+            hosts_synced: hosts::hosts_is_synced(&hosts::hosts_path(), &domains),
+            domains,
+            nginx_running: self.nginx_is_running(),
+            http_port,
+        })
+    }
+
+    pub fn sync_vhosts(&self) -> Result<VhostSyncResult, String> {
+        let _guard = VhostSyncGuard::acquire()?;
+        let sites_added = self.sync_sites_from_www()?;
+        let (vhosts, apache_skipped) = self.nginx_vhost_sites()?;
+        let domains = domains_from_vhosts(&vhosts);
+        let http_port = self
+            .config
+            .lock()
+            .map(|config| config.http_port)
+            .map_err(|_| "config store is unavailable")?;
+        let stack_root = storage::stack_dir();
+        let nginx_version = web::installed_version(&stack_root, WebServiceKind::Nginx, None)?
+            .ok_or_else(|| {
+                "Nginx is not installed; install it before syncing vhosts".to_string()
+            })?;
+        let component_root = component_dir(&stack_root, ComponentKind::Nginx, &nginx_version);
+
+        web::write_nginx_vhost_config(&component_root, &self.data_dir, http_port, &vhosts)
+            .map_err(|error| error.to_string())?;
+
+        let request_path = hosts::request_path(&self.data_dir);
+        let result_path = hosts::result_path(&self.data_dir);
+        let request = HostsSyncRequest {
+            domains: domains.clone(),
+            token: sync_token(),
+        };
+        storage::save_json(&request_path, &request)?;
+        let _ = fs::remove_file(&result_path);
+
+        let executable = std::env::current_exe()
+            .map_err(|error| format!("failed to locate the Localserver executable: {error}"))?;
+        launch_elevated_hosts_sync(&executable, &request_path, &result_path)?;
+
+        let result: CoreHostsSyncResult =
+            storage::load_json(&result_path).ok_or_else(|| {
+                "the elevated hosts sync helper did not write a result file; the hosts file may not have been updated".to_string()
+            })?;
+        if !result.ok {
+            return Err(format!("hosts sync failed: {}", result.message));
+        }
+
+        let mut message = format!("Updated the hosts file with {} domain(s).", result.count);
+        if apache_skipped > 0 {
+            message.push_str(&format!(
+                " {apache_skipped} Apache site(s) were skipped: Apache vhosts arrive in the next patch."
+            ));
+        }
+
+        let mut nginx_restarted = false;
+        if self.nginx_is_running() {
+            match self
+                .stop_web(WebServiceKind::Nginx, None)
+                .and_then(|_| self.start_web(WebServiceKind::Nginx, None))
+            {
+                Ok(_) => {
+                    nginx_restarted = true;
+                    message.push_str(" Nginx was restarted to load the new configuration.");
+                }
+                Err(error) => message.push_str(&format!(
+                    " Hosts were synced, but Nginx could not be restarted: {error}"
+                )),
+            }
+        }
+
+        Ok(VhostSyncResult {
+            domains,
+            hosts_synced: result.ok,
+            sites_added,
+            nginx_restarted,
+            message,
+        })
+    }
+
     pub fn start_web(
         &self,
         kind: WebServiceKind,
@@ -680,14 +893,12 @@ impl AppState {
 
         let (spec, stop_timeout) = match kind {
             WebServiceKind::Nginx => {
-                let php_pool = web::highest_installed_php(&stack_root)
-                    .map(|version| web::php_pool_port(&version));
-                let config_path = web::write_nginx_config(
+                let (vhosts, _) = self.nginx_vhost_sites()?;
+                let config_path = web::write_nginx_vhost_config(
                     &component_root,
                     &data_root,
                     config.http_port,
-                    php_pool,
-                    &storage::www_dir(),
+                    &vhosts,
                 )
                 .map_err(|error| error.to_string())?;
                 let spec = web::nginx_service_spec(&stack_root, &data_root, &version, &config_path)
@@ -948,6 +1159,52 @@ impl AppState {
     }
 }
 
+fn domains_from_vhosts(sites: &[VhostSite]) -> Vec<String> {
+    let mut domains: Vec<String> = sites
+        .iter()
+        .map(|site| site.domain.trim().to_ascii_lowercase())
+        .collect();
+    domains.sort();
+    domains.dedup();
+    domains
+}
+
+fn sync_token() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    format!("{}-{nanos}", std::process::id())
+}
+
+#[cfg(windows)]
+fn launch_elevated_hosts_sync(
+    executable: &Path,
+    request_path: &Path,
+    result_path: &Path,
+) -> Result<(), String> {
+    runas::Command::new(executable)
+        .arg("--hosts-sync")
+        .arg(request_path)
+        .arg(result_path)
+        .status()
+        .map(|_| ())
+        .map_err(|error| {
+            format!(
+                "could not start the elevated hosts sync helper (UAC may have been cancelled); the Nginx configuration was generated but the hosts file was not updated: {error}"
+            )
+        })
+}
+
+#[cfg(not(windows))]
+fn launch_elevated_hosts_sync(
+    _executable: &Path,
+    _request_path: &Path,
+    _result_path: &Path,
+) -> Result<(), String> {
+    Err("hosts sync requires Windows elevation".to_string())
+}
+
 fn supervisor_state(supervisor: Option<&ProcessSupervisor>) -> (ServiceStatus, Option<u32>) {
     match supervisor {
         Some(supervisor) => {
@@ -1023,7 +1280,7 @@ fn seed_site() -> Site {
         path: "www/welcome".to_string(),
         php_version: "8.4".to_string(),
         web_server: WebServer::Nginx,
-        ssl: true,
+        ssl: false,
     }
 }
 
@@ -1131,5 +1388,51 @@ mod tests {
         assert_eq!(status.nginx.status, ServiceStatus::Stopped);
         assert_eq!(status.apache.status, ServiceStatus::Stopped);
         assert_eq!(status.nginx.pid, None);
+    }
+
+    #[test]
+    fn auto_scan_adds_only_missing_www_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let www = tempfile::tempdir().unwrap();
+        fs::create_dir_all(www.path().join("alpha")).unwrap();
+        fs::create_dir_all(www.path().join("beta")).unwrap();
+        fs::create_dir_all(www.path().join("bad name")).unwrap();
+        fs::write(www.path().join("file.txt"), b"x").unwrap();
+
+        let state = test_state(root.path());
+        {
+            let mut sites = state.sites.lock().unwrap();
+            sites.push(Site {
+                id: "alpha".to_string(),
+                name: "alpha".to_string(),
+                domain: "alpha.test".to_string(),
+                path: "www/alpha".to_string(),
+                php_version: "8.3".to_string(),
+                web_server: WebServer::Apache,
+                ssl: false,
+            });
+        }
+
+        assert_eq!(state.sync_sites_from_www_dir(www.path()).unwrap(), 1);
+
+        {
+            let sites = state.sites.lock().unwrap();
+            assert_eq!(sites.len(), 2);
+            let alpha = sites.iter().find(|site| site.name == "alpha").unwrap();
+            assert_eq!(alpha.web_server, WebServer::Apache);
+            assert_eq!(alpha.php_version, "8.3");
+
+            let beta = sites.iter().find(|site| site.name == "beta").unwrap();
+            assert_eq!(beta.id, "beta");
+            assert_eq!(beta.domain, "beta.test");
+            assert_eq!(beta.path, "www/beta");
+            assert_eq!(beta.web_server, WebServer::Nginx);
+            assert!(!beta.ssl);
+            assert!(!beta.php_version.is_empty());
+        }
+
+        let saved: Vec<Site> = storage::load_json(&root.path().join("sites.json")).unwrap();
+        assert_eq!(saved.len(), 2);
+        assert_eq!(state.sync_sites_from_www_dir(www.path()).unwrap(), 0);
     }
 }

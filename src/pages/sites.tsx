@@ -1,11 +1,19 @@
-import { useRef, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import {
   CircleAlert,
   ExternalLink,
   FolderOpen,
   Globe,
   Loader2,
+  Network,
   Plus,
+  RefreshCw,
   Server,
   ShieldCheck,
   Trash2,
@@ -17,6 +25,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
+  CardAction,
   CardContent,
   CardDescription,
   CardHeader,
@@ -45,10 +54,23 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { addSite, openSite, removeSite } from "@/lib/api";
+import {
+  addSite,
+  getSnapshot,
+  getVhostStatus,
+  openSite,
+  removeSite,
+  syncVhosts,
+} from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { isValidSiteName, normalizeSiteName } from "@/lib/sites";
-import type { AppSnapshot, Site, WebServer } from "@/lib/types";
+import type {
+  AppSnapshot,
+  Site,
+  VhostStatus,
+  VhostSyncResult,
+  WebServer,
+} from "@/lib/types";
 
 interface SitesPageProps {
   snapshot: AppSnapshot;
@@ -66,7 +88,54 @@ export function SitesPage({ snapshot, onSnapshot }: SitesPageProps) {
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
   const [removeTarget, setRemoveTarget] = useState<Site | null>(null);
+  const [vhostStatus, setVhostStatus] = useState<VhostStatus | null>(null);
+  const [vhostLoading, setVhostLoading] = useState(true);
+  const [vhostError, setVhostError] = useState(false);
+  const [vhostSyncing, setVhostSyncing] = useState(false);
+  const [vhostResult, setVhostResult] = useState<VhostSyncResult | null>(null);
+  const [vhostActionError, setVhostActionError] = useState("");
   const nameInput = useRef<HTMLInputElement>(null);
+
+  const httpPort = vhostStatus?.httpPort ?? snapshot.httpPort;
+  const hasApacheSites = snapshot.sites.some(
+    (site) => site.webServer === "apache",
+  );
+
+  const loadVhostStatus = useCallback(async () => {
+    setVhostLoading(true);
+    setVhostError(false);
+    try {
+      const status = await getVhostStatus();
+      setVhostStatus(status);
+    } catch {
+      setVhostError(true);
+    } finally {
+      setVhostLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadVhostStatus();
+  }, [loadVhostStatus]);
+
+  async function handleApplyVhosts() {
+    setVhostSyncing(true);
+    setVhostActionError("");
+    setVhostResult(null);
+    try {
+      const result = await syncVhosts();
+      const [next, status] = await Promise.all([getSnapshot(), getVhostStatus()]);
+      onSnapshot(next);
+      setVhostStatus(status);
+      setVhostLoading(false);
+      setVhostError(false);
+      setVhostResult(result);
+    } catch {
+      setVhostActionError(t("sites.vhostError"));
+    } finally {
+      setVhostSyncing(false);
+    }
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -83,6 +152,8 @@ export function SitesPage({ snapshot, onSnapshot }: SitesPageProps) {
       const next = await addSite({ name: normalized, phpVersion, webServer });
       onSnapshot(next);
       setName("");
+      setVhostResult(null);
+      void loadVhostStatus();
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "";
       setError(
@@ -102,6 +173,8 @@ export function SitesPage({ snapshot, onSnapshot }: SitesPageProps) {
       const next = await removeSite(id);
       onSnapshot(next);
       setRemoveTarget(null);
+      setVhostResult(null);
+      void loadVhostStatus();
     } catch {
       setError(t("errors.generic"));
     } finally {
@@ -109,8 +182,8 @@ export function SitesPage({ snapshot, onSnapshot }: SitesPageProps) {
     }
   }
 
-  function handleOpen(domain: string, ssl: boolean) {
-    void openSite(`${ssl ? "https" : "http"}://${domain}`);
+  function handleOpen(domain: string) {
+    void openSite(`http://${domain}:${httpPort}`);
   }
 
   return (
@@ -120,6 +193,129 @@ export function SitesPage({ snapshot, onSnapshot }: SitesPageProps) {
         title={t("sites.title")}
         description={t("sites.subtitle")}
       />
+
+      <Card className="mb-5">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <span className="flex size-7 items-center justify-center rounded-lg bg-primary/10 text-primary ring-1 ring-primary/15 ring-inset">
+              <Network className="size-3.5" />
+            </span>
+            {t("sites.vhostTitle")}
+          </CardTitle>
+          <CardDescription className="max-w-3xl">
+            {t("sites.vhostDescription", { port: httpPort })}
+          </CardDescription>
+          <CardAction>
+            <Button
+              size="sm"
+              onClick={() => void handleApplyVhosts()}
+              disabled={vhostSyncing}
+            >
+              {vhostSyncing ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+              {vhostSyncing ? t("sites.vhostApplying") : t("sites.vhostApply")}
+            </Button>
+          </CardAction>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {vhostLoading ? (
+            <p className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Loader2 className="size-3.5 animate-spin" />
+              {t("sites.vhostLoading")}
+            </p>
+          ) : vhostError ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="flex items-center gap-1.5 text-xs text-destructive">
+                <CircleAlert className="size-3.5 shrink-0" />
+                {t("sites.vhostLoadError")}
+              </p>
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => void loadVhostStatus()}
+              >
+                <RefreshCw />
+                {t("sites.vhostRetry")}
+              </Button>
+            </div>
+          ) : vhostStatus ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge
+                variant={vhostStatus.hostsSynced ? "success" : "warning"}
+                className="gap-1"
+              >
+                {vhostStatus.hostsSynced ? (
+                  <ShieldCheck className="size-3" />
+                ) : (
+                  <RefreshCw className="size-3" />
+                )}
+                {vhostStatus.hostsSynced
+                  ? t("sites.vhostSynced")
+                  : t("sites.vhostNotSynced")}
+              </Badge>
+              <Badge variant="outline" className="gap-1">
+                <Globe className="size-3" />
+                {t("sites.vhostDomains", {
+                  count: vhostStatus.domains.length,
+                })}
+              </Badge>
+              <Badge variant="outline" className="gap-1">
+                <Network className="size-3" />
+                {t("sites.vhostPort", { port: vhostStatus.httpPort })}
+              </Badge>
+              {!vhostStatus.hostsSynced ? (
+                <span className="text-xs text-muted-foreground">
+                  {t("sites.vhostStale")}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+
+          {vhostResult ? (
+            <div className="rounded-lg bg-success/8 px-3 py-2.5 ring-1 ring-success/20 ring-inset">
+              <p className="flex items-center gap-1.5 text-xs font-medium text-success">
+                <ShieldCheck className="size-3.5" />
+                {t("sites.vhostResultTitle")}
+              </p>
+              <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
+                <span>
+                  {t("sites.vhostResultSitesAdded", {
+                    count: vhostResult.sitesAdded,
+                  })}
+                </span>
+                <span>
+                  {t("sites.vhostResultDomains", {
+                    count: vhostResult.domains.length,
+                  })}
+                </span>
+                <span>
+                  {vhostResult.hostsSynced
+                    ? t("sites.vhostResultHostsSynced")
+                    : t("sites.vhostResultHostsPending")}
+                </span>
+                <span>
+                  {vhostResult.nginxRestarted
+                    ? t("sites.vhostResultNginxRestarted")
+                    : t("sites.vhostResultNginxRestartRequired")}
+                </span>
+              </div>
+            </div>
+          ) : null}
+
+          {vhostActionError ? (
+            <p className="flex items-center gap-1.5 text-xs text-destructive">
+              <CircleAlert className="size-3.5 shrink-0" />
+              {vhostActionError}
+            </p>
+          ) : null}
+
+          {hasApacheSites ? (
+            <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
+              <Server className="mt-0.5 size-3.5 shrink-0 text-warning" />
+              {t("sites.apacheVhostNote")}
+            </p>
+          ) : null}
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>
@@ -243,14 +439,10 @@ export function SitesPage({ snapshot, onSnapshot }: SitesPageProps) {
                     <p className="truncate font-mono text-sm font-medium">
                       {site.domain}
                     </p>
-                    {site.ssl ? (
-                      <Badge variant="success" className="gap-1">
-                        <ShieldCheck className="size-3" />
-                        {t("sites.sslOn")}
-                      </Badge>
-                    ) : (
-                      <Badge variant="outline">{t("common.disabled")}</Badge>
-                    )}
+                    <Badge variant="outline" className="gap-1">
+                      <Network className="size-3" />
+                      {t("sites.httpBadge", { port: httpPort })}
+                    </Badge>
                   </div>
                   <p className="mt-1 flex items-center gap-1.5 truncate font-mono text-[11px] text-muted-foreground">
                     <FolderOpen className="size-3 shrink-0" />
@@ -268,7 +460,7 @@ export function SitesPage({ snapshot, onSnapshot }: SitesPageProps) {
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => handleOpen(site.domain, site.ssl)}
+                  onClick={() => handleOpen(site.domain)}
                 >
                   <ExternalLink />
                   {t("common.open")}

@@ -1,3 +1,6 @@
+use std::fs;
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -71,6 +74,27 @@ pub fn site_domain(name: &str, tld: &str) -> String {
     format!("{name}.{tld}")
 }
 
+pub fn scan_wwwroot(www_dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(www_dir) else {
+        return Vec::new();
+    };
+
+    let mut names: Vec<String> = entries
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            entry
+                .file_type()
+                .map(|file_type| file_type.is_dir())
+                .unwrap_or(false)
+        })
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| is_valid_site_name(name))
+        .collect();
+
+    names.sort();
+    names
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,5 +136,18 @@ mod tests {
     fn builds_site_domain() {
         assert_eq!(site_domain("my-app", "test"), "my-app.test");
         assert_eq!(site_domain("my-app", "localhost"), "my-app.localhost");
+    }
+
+    #[test]
+    fn scans_valid_top_level_www_folders_sorted() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("beta")).unwrap();
+        std::fs::create_dir_all(root.path().join("alpha")).unwrap();
+        std::fs::create_dir_all(root.path().join("Bad Name")).unwrap();
+        std::fs::create_dir_all(root.path().join("-invalid")).unwrap();
+        std::fs::write(root.path().join("file.txt"), b"x").unwrap();
+
+        assert_eq!(scan_wwwroot(root.path()), vec!["alpha", "beta"]);
+        assert!(scan_wwwroot(&root.path().join("missing")).is_empty());
     }
 }

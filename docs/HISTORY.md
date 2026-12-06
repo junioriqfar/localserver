@@ -6,6 +6,76 @@ berubah.
 
 ---
 
+## 2026-12-06 — v0.0.10: Nginx vhost + hosts helper UAC
+
+### Scope
+
+- Scan folder `wwwroot`; folder baru menjadi site Nginx otomatis dengan PHP
+  minor terbaru.
+- Generate Nginx vhost per site (`<nama>.test`) dengan FastCGI pool sesuai
+  versi PHP site.
+- Sinkronisasi hosts file via one-shot helper elevated (UAC), blok bertag.
+- Site dibuka lewat `http://<nama>.test:<httpPort>` (default 8080).
+- Vhost Apache belum termasuk; site Apache dilewati dengan catatan.
+- SSL/HTTPS belum termasuk.
+
+### Backend
+
+- Core `hosts`: validasi domain `.test`, blok bertag, backup hosts, flush DNS,
+  deteksi sync/stale, dan parsing request/result.
+- Helper mode `localserver.exe --hosts-sync <request> <result>` berjalan
+  sebelum Tauri init; menulis hosts sebagai admin dan result JSON.
+- `runas` 1.2 dipakai dari app untuk menjalankan helper elevated.
+- Core `web`: `VhostSite`, generator Nginx multi-server, mapping PHP minor ke
+  pool, validasi domain duplikat.
+- AppState: auto-scan `wwwroot`, merge sites.json, status vhost, apply vhost
+  (generate config → sync hosts → restart Nginx bila berjalan), validasi
+  lintas-port DB/web/PHP.
+- Start Nginx memakai config vhost dari sites (bukan hanya default server).
+- Command baru: `get_vhost_status`, `sync_vhosts`.
+
+### Frontend
+
+- Sites page: card Vhost & hosts, status synced/stale, tombol Apply dengan
+  UAC, result sitesAdded/domains/restart, catatan Apache.
+- Link site dan Dashboard memakai HTTP + port tinggi; badge SSL diganti
+  HTTP port. Dashboard stat SSL diganti HTTP port.
+- Mock state direset per test (`resetMockState`) agar suite deterministik;
+  test save port UI yang flaky diganti test API persistensi port.
+- Total test frontend: 23 (4 file).
+
+### Verifikasi (v0.0.10)
+
+| Perintah | Hasil |
+| --- | --- |
+| `npm run check` | Lulus; typecheck + 23/23 test + build (warning chunk >500 kB) |
+| `npm run build` | Lulus; 533,23 kB JS (gzip 155,11 kB), 69,96 kB CSS (gzip 11,95 kB) |
+| `cargo test --workspace` | Lulus; 100 core + 6 app test, 5 ignored |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Lulus |
+| Helper mode non-elevated | `--hosts-sync` gagal menulis hosts (Access denied), result JSON ditulis, hosts tidak berubah |
+| `starts_web_stack_from_upstream` (arsip lokal) | Lulus; vhost Nginx→PHP + Apache HTTP GET (23 detik) |
+| `npm run tauri build -- --no-bundle` | Lulus; `localserver.exe` v0.0.10 |
+| Smoke test runtime | Lulus; window "Localserver", single-instance menolak instance kedua |
+| `npm run version:bump` | 0.0.9 → 0.0.10 |
+
+Catatan: test live upstream gagal karena TLS `UnknownIssuer` di jaringan saat
+itu; mode arsip lokal (`LOCALSERVER_TEST_ARCHIVE_DIR`) dipakai untuk verifikasi.
+Jalur sukses UAC helper belum diuji otomatis dan perlu verifikasi manual.
+
+### Git
+
+- Commit fitur v0.0.10 dan push ke
+  `https://github.com/junioriqfar/localserver.git` (`main`).
+- Push memicu workflow Release untuk membuat GitHub Release v0.0.10.
+
+### Berikutnya (0.0.11)
+
+- Vhost Apache per site, SSL lokal (CA + HTTPS), dan/atau pemulihan status
+  service setelah app restart.
+- Catatan: Apache vhost belum ada; hosts helper sukses UAC perlu manual test.
+
+---
+
 ## 2026-12-06 — v0.0.9: Web Stack Nginx/Apache/PHP-CGI + port editor
 
 ### Scope

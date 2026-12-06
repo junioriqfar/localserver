@@ -5,12 +5,13 @@ Windows-first, dengan inti yang dirancang agar bisa diport lintas platform.
 
 Repository: <https://github.com/junioriqfar/localserver>
 
-> Status: **prototipe awal v0.0.9**. UI, state management, tray, katalog stack
-> v1 lengkap, database supervision/provisioning, serta Web Stack
-> Nginx/Apache/PHP-CGI dengan port editor dan log sudah ada. Sudah lolos
-> typecheck, 21 test frontend, 92 core + 5 app test Rust (+5 unduhan nyata),
-> clippy, release build, dan smoke test Windows. SSL dan vhost otomatis
-> menyusul sesuai roadmap di [`docs/PLANNING.md`](docs/PLANNING.md).
+> Status: **prototipe awal v0.0.10**. UI, state management, tray, katalog stack
+> v1 lengkap, database supervision/provisioning, Web Stack Nginx/Apache/PHP-CGI,
+> serta vhost Nginx otomatis + sync hosts via helper UAC sudah ada. Sudah lolos
+> typecheck, 23 test frontend, 100 core + 6 app test Rust (+5 unduhan nyata),
+> clippy, release build, dan smoke test Windows. SSL, vhost Apache, dan
+> pemulihan status service menyusul sesuai roadmap di
+> [`docs/PLANNING.md`](docs/PLANNING.md).
 
 ## Fitur yang sudah ada
 
@@ -31,9 +32,11 @@ Repository: <https://github.com/junioriqfar/localserver>
   acak, dan akses lokal. Kredensial aplikasi disimpan di `data/databases.json`.
 - Web Stack: start/stop Nginx, Apache, dan PHP-CGI pool per versi, health/PID,
   log, serta port editor (default Nginx 8080/8443, Apache 8081).
+- Vhost Nginx otomatis dari folder `wwwroot` + sync hosts `.test` via helper
+  UAC; site dibuka lewat `http://<nama>.test:8080`. Vhost Apache menyusul.
 - State site/service dengan persistensi JSON.
 - System tray, hide-to-tray, single instance.
-- 21 test frontend (Vitest + Testing Library), 92 core + 5 app test Rust, dan
+- 23 test frontend (Vitest + Testing Library), 100 core + 6 app test Rust, dan
   5 test unduhan nyata.
 - Mock API sehingga UI bisa dikembangkan lewat browser tanpa Tauri.
 
@@ -43,23 +46,26 @@ Repository: <https://github.com/junioriqfar/localserver>
 - MySQL + PostgreSQL (unduh, start/stop, database/user).
 - Nginx front proxy (default 8080/8443; 80/443 via helper UAC menyusul),
   Apache internal 8081.
-- Auto virtual host `<nama>.test` + hosts file.
+- Auto virtual host `<nama>.test` + hosts file (Nginx selesai; Apache menyusul).
 - Local CA + HTTPS otomatis.
 - Adminer, portable zip, auto-update.
 
 ## Versioning
 
-Versi saat ini **0.0.9**. Setiap perubahan menaikkan patch: `0.0.10`, `0.0.11`,
+Versi saat ini **0.0.10**. Setiap perubahan menaikkan patch: `0.0.11`, `0.0.12`,
 dan seterusnya.
 
 ```bash
-npm run version:bump          # 0.0.9 -> 0.0.10
-node scripts/bump-version.mjs 0.0.10
+npm run version:bump          # 0.0.10 -> 0.0.11
+node scripts/bump-version.mjs 0.0.11
 ```
 
 > Kredensial database (admin dan aplikasi) disimpan lokal di
 > `data/credentials.json` dan `data/databases.json` sebagai plaintext.
 > Jangan bagikan folder portable yang sudah diinisialisasi.
+
+> Sync hosts membutuhkan persetujuan UAC. Helper hanya menerima domain
+> `.test` yang tervalidasi dan menulis blok bertag di hosts file.
 
 Skrip memperbarui `package.json`, `tauri.conf.json`, Cargo app/core, dan versi
 mock UI. Setelah itu perbarui `docs/PLANNING.md` dan `docs/HISTORY.md`.

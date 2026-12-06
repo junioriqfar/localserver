@@ -124,3 +124,18 @@ export interface WebStatus {
   apache: WebServiceInfo;
   php: PhpPoolInfo[];
 }
+
+export interface VhostStatus {
+  domains: string[];
+  hostsSynced: boolean;
+  nginxRunning: boolean;
+  httpPort: number;
+}
+
+export interface VhostSyncResult {
+  domains: string[];
+  hostsSynced: boolean;
+  sitesAdded: number;
+  nginxRestarted: boolean;
+  message: string;
+}
